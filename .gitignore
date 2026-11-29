@@ -4,6 +4,7 @@ obj/
 publish/
 
 ## Secrets
+deploy.ps1
 src/Files/config.ini
 src/MewoDiscord.DevBot/devbot.ini
 cliproxy/management.env
