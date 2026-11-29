@@ -61,9 +61,6 @@ public static class BotMessages
     public static string VoiceConversationEndedCommon(string channel) =>
         Format(nameof(VoiceConversationEndedCommon), ("{channel}", channel));
 
-    public static string VoiceUserStartedStreamCommon(string user, string channel) =>
-        Format(nameof(VoiceUserStartedStreamCommon), ("{user}", user), ("{channel}", channel));
-
     public static string VoiceAloneCheck(string user) =>
         Format(nameof(VoiceAloneCheck), ("{user}", user));
 

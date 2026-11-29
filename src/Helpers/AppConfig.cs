@@ -13,8 +13,8 @@ public static class AppConfig
     public static ulong LogsChannel => GetUlong("COMMON", nameof(LogsChannel));
 
     /// <summary>
-    /// Общий чат сервера: туда уходят общие события публичных голосовых каналов —
-    /// начало и конец разговора и начало стрима. 0 — не отправлять.
+    /// Общий чат сервера: туда уходят начало и конец разговора в публичных голосовых каналах.
+    /// Стримы записываются только в журнал. 0 — не отправлять.
     /// </summary>
     public static ulong GeneralChatChannel => GetUlong("COMMON", nameof(GeneralChatChannel));
 

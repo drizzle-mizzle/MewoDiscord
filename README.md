@@ -77,7 +77,7 @@ API. Their prompts are archived in `src/Files/ai_prompts.legacy.ini`.
    | `BotToken` | yes | Bot token; the bot refuses to start without it |
    | `VoiceStatusChannel` | no | Text channel ID for the voice activity log; `0` disables it for public voice channels (private ones always log into themselves) |
    | `LogsChannel` | no | Text channel ID for bot logs and the ChatGPT request thread; `0` disables it |
-   | `GeneralChatChannel` | no | Text channel ID that common events are relayed to (conversation start/end and stream start in public voice channels); `0` disables it |
+   | `GeneralChatChannel` | no | Text channel ID that common events are relayed to (conversation start/end in public voice channels); stream start/end stay in the voice activity log; `0` disables it |
    | `LocalTimeZone` | no | IANA time zone used by `/purge by-time` and log timestamps |
    | `YoutubeApiKey` | no | YouTube Data API v3 key for YouTube previews; without it previews on a server IP have no publish date |
    | `UseChatGpt` | no (default `false`) | Master switch for the ChatGPT part: sessions, the `/chatgpt` commands and the log thread |

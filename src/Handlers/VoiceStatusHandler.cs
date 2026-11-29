@@ -213,18 +213,13 @@ public static class VoiceStatusHandler
         SocketVoiceChannel channel)
     {
         var name = user.Mention;
-        var ch = channel.Mention;
 
-        // Стрим — независимо от мута/дефена. Общим событием идёт только начало:
-        // позвать посмотреть можно на то, что ещё идёт. Конец, как мут и деафен,
-        // остаётся журналу
+        // Стрим — независимо от мута/дефена. Начало и конец остаются только в журнале.
         if (before.IsStreaming != after.IsStreaming)
         {
             if (after.IsStreaming)
             {
-                await AnnounceAsync(channel,
-                    BotMessages.VoiceUserStartedStream(name),
-                    BotMessages.VoiceUserStartedStreamCommon(name, ch));
+                await JournalAsync(channel.Id, BotMessages.VoiceUserStartedStream(name));
             }
             else
             {
