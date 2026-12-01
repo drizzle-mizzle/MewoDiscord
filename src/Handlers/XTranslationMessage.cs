@@ -11,29 +11,20 @@ internal sealed record XTranslationImage(string FilePath, string FileName, strin
 /// Состояние одной X-карточки: оригинал, перевод и текущий показанный вариант.
 /// Срок фиксирован при создании и не продлевается обращениями.
 /// </summary>
-internal sealed class XTranslationMessage
+internal sealed class XTranslationMessage(
+    PostMediaHandler.PostSentMessage context,
+    string directoryPath,
+    DateTimeOffset now)
 {
-    public XTranslationMessage(
-        PostMediaHandler.PostSentMessage context,
-        string directoryPath,
-        DateTimeOffset now)
-    {
-        Context = context;
-        DirectoryPath = directoryPath;
-        CreatedAt = now;
-        LastAccessAt = now;
-        ExpiresAt = now + XTranslationMessageCache.Lifetime;
-    }
+    public PostMediaHandler.PostSentMessage Context { get; } = context;
 
-    public PostMediaHandler.PostSentMessage Context { get; }
+    public string DirectoryPath { get; } = directoryPath;
 
-    public string DirectoryPath { get; }
+    public DateTimeOffset CreatedAt { get; } = now;
 
-    public DateTimeOffset CreatedAt { get; }
+    public DateTimeOffset LastAccessAt { get; private set; } = now;
 
-    public DateTimeOffset LastAccessAt { get; private set; }
-
-    public DateTimeOffset ExpiresAt { get; }
+    public DateTimeOffset ExpiresAt { get; } = now + XTranslationMessageCache.Lifetime;
 
     public string? TranslatedCaption { get; private set; }
 
@@ -139,15 +130,25 @@ internal sealed class XTranslationMessage
         }
     }
 
-    public async Task<XTranslationImage> SaveImageAsync(
+    public Task<XTranslationImage> SaveImageAsync(
         string variant,
         int index,
         byte[] content,
         string mimeType,
+        CancellationToken cancellationToken = default) =>
+        SaveMediaAsync(variant, index, content, mimeType, $".{ImageExtension(mimeType)}", cancellationToken);
+
+    public async Task<XTranslationImage> SaveMediaAsync(
+        string variant,
+        int index,
+        byte[] content,
+        string mimeType,
+        string extension,
         CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(DirectoryPath);
-        var fileName = $"x-{variant}-{index}.{ImageExtension(mimeType)}";
+        var safeExtension = string.IsNullOrWhiteSpace(extension) ? ".bin" : extension;
+        var fileName = $"x-{variant}-{index}{safeExtension}";
         var filePath = Path.Combine(DirectoryPath, fileName);
         await File.WriteAllBytesAsync(filePath, content, cancellationToken);
         return new XTranslationImage(filePath, fileName, mimeType, content.LongLength);

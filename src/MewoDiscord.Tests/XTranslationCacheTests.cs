@@ -187,6 +187,61 @@ public class XTranslationCacheTests
     }
 
     [Fact]
+    public void X_ТекстовыйПереводСкачиваетТолькоОтсутствующиеОригиналы()
+    {
+        var root = TempDirectory();
+
+        try
+        {
+            var cache = new XTranslationMessageCache(root);
+            var fresh = cache.AddOrGet(
+                Context(1, "Original", [Photo(1)]) with { FileNames = ["x-image-1.jpg"] },
+                _now);
+
+            Assert.True(XTranslationHandler.NeedsOriginalAttachmentDownload(fresh));
+
+            fresh.StoreOriginalImages([new("original.png", "x-original-1.png", "image/png", 3)]);
+            Assert.False(XTranslationHandler.NeedsOriginalAttachmentDownload(fresh));
+
+            var translated = cache.AddOrGet(
+                Context(2, "Original", [Photo(1)]) with { FileNames = ["x-translated-1.png"] },
+                _now);
+            translated.StoreTranslatedImages([new("translated.png", "x-translated-1.png", "image/png", 3)]);
+            Assert.False(XTranslationHandler.NeedsOriginalAttachmentDownload(translated));
+
+            var withoutFiles = cache.AddOrGet(Context(3), _now);
+            Assert.False(XTranslationHandler.NeedsOriginalAttachmentDownload(withoutFiles));
+        }
+        finally
+        {
+            DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
+    public async Task X_ОригинальноеВидеоСохраняетсяСоСвоимРасширением()
+    {
+        var root = TempDirectory();
+
+        try
+        {
+            var cache = new XTranslationMessageCache(root);
+            var entry = cache.AddOrGet(Context(1), _now);
+            byte[] content = [1, 2, 3];
+
+            var video = await entry.SaveMediaAsync("original", 1, content, "video/mp4", ".mp4");
+
+            Assert.Equal("x-original-1.mp4", video.FileName);
+            Assert.Equal("video/mp4", video.MimeType);
+            Assert.Equal(content, await File.ReadAllBytesAsync(video.FilePath));
+        }
+        finally
+        {
+            DeleteDirectory(root);
+        }
+    }
+
+    [Fact]
     public async Task X_ОткатВозвращаетДоступныеРаздельныеРеакции()
     {
         var root = TempDirectory();

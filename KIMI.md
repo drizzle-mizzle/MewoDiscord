@@ -71,9 +71,9 @@
 dotnet test --filter "FullyQualifiedName~Regex_|FullyQualifiedName~Store_|FullyQualifiedName~Telegram_|FullyQualifiedName~X_|FullyQualifiedName~Watcher_|FullyQualifiedName~Gpt_|FullyQualifiedName~Messages_|FullyQualifiedName~Action_|FullyQualifiedName~Mentions_|FullyQualifiedName~Media_|FullyQualifiedName~Events_"
 ```
 
-Результат первичной проверки: **387 тестов прошло, 0 ошибок, 0 пропущенных**. Запускался существующий `MewoDiscord.Tests.dll`, чья метка времени совпадает с последним коммитом; сетевые тесты не выполнялись.
+Последняя проверка исправления X-перевода: Release-сборка всего решения прошла без ошибок и предупреждений, **429 автономных тестов прошло**. Сетевые `АИ_*` и живой Discord не запускались.
 
-Свежая `dotnet build MewoDiscord.sln --no-restore` на этой машине не завершилась: отсутствовали пакеты в локальном NuGet-кэше. Попытка restore упёрлась в `ArgumentNullException (path1)` внутри `XPlatMachineWideSetting` текущего окружения SDK 10.0.403. Это установленная проблема среды проверки, а не доказанная ошибка исходников; системные настройки не менялись.
+Если SDK 10.0.403 падает с `ArgumentNullException (path1)` внутри NuGet, в окружении процесса нет `ProgramFiles`. Не менять глобальные настройки: запускать через `env 'ProgramFiles=C:\Program Files' 'ProgramFiles(x86)=C:\Program Files (x86)' 'ProgramW6432=C:\Program Files'`. При изолированном `NUGET_PACKAGES` дополнительно использовать `MSBUILDDISABLENODEREUSE=1` и `-nodeReuse:false`. Docker на машине по-прежнему недоступен.
 
 ## Небольшие расхождения и хозяйственные наблюдения
 
