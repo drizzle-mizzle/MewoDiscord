@@ -24,7 +24,7 @@ public static class ChatGptSessionStore
     /// </summary>
     internal const int RecentMessagesKept = 8;
 
-    private static readonly Dictionary<string, SessionEntry> _sessions = new();
+    private static readonly Dictionary<string, SessionEntry> _sessions = [];
     private static readonly Lock _lock = new();
 
     /// <summary>
@@ -229,7 +229,7 @@ public static class ChatGptSessionStore
     {
         lock (_lock)
         {
-            return _sessions.Values.OrderByDescending(e => e.UpdatedAtUtc).ToList();
+            return [.. _sessions.Values.OrderByDescending(e => e.UpdatedAtUtc)];
         }
     }
 
@@ -360,9 +360,7 @@ public static class ChatGptSessionStore
             var dto = new SessionFileDto
             {
                 TotalTurns = entry.Runtime.TotalTurns,
-                Turns = entry.Runtime.History
-                    .Select(t => new TurnDto { Role = t.Role, Text = t.Text, Images = t.ImageDataUrls.ToList() })
-                    .ToList(),
+                Turns = [.. entry.Runtime.History.Select(t => new TurnDto { Role = t.Role, Text = t.Text, Images = [.. t.ImageDataUrls] })],
                 LastImage = entry.Runtime.LastImage == null
                     ? null
                     : new ImageDto

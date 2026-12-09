@@ -9,13 +9,10 @@ namespace MewoDiscord.Tests;
 /// Ручные тесты для проверки регулярки и ИИ-верификации мата.
 /// Запуск: dotnet test --filter "FullyQualifiedName~SwearRegexTests.ИмяТеста"
 /// </summary>
-public class SwearRegexTests
+public class SwearRegexTests(ITestOutputHelper testOutputHelper)
 {
-    private readonly ITestOutputHelper _testOutputHelper;
-    public SwearRegexTests(ITestOutputHelper testOutputHelper)
-    {
-        _testOutputHelper = testOutputHelper;
-    }
+    private readonly ITestOutputHelper _testOutputHelper = testOutputHelper;
+
     /// <summary>
     /// Указываем AppConfig на папку Files/ основного проекта по относительному пути.
     /// Работает и из Rider, и из командной строки.

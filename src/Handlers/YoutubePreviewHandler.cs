@@ -114,7 +114,7 @@ public static class YoutubePreviewHandler
             return;
         }
 
-        var nativeTitles = await WaitNativeTitlesAsync(message, infos.Select(info => info.Id).ToList());
+        var nativeTitles = await WaitNativeTitlesAsync(message, [.. infos.Select(info => info.Id)]);
 
         var embeds = infos
             .Select(info => BuildEmbed(info, nativeTitles.GetValueOrDefault(info.Id)))

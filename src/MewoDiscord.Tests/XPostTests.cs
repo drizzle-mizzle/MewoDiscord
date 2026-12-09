@@ -382,9 +382,9 @@ public class XPostTests
     {
         var links = XMediaHandler.FindLinks(text);
 
-        var link = Assert.Single(links);
-        Assert.Equal(author, link.Author);
-        Assert.Equal(statusId, link.StatusId);
+        var (Author, StatusId) = Assert.Single(links);
+        Assert.Equal(author, Author);
+        Assert.Equal(statusId, StatusId);
     }
 
     [Theory]

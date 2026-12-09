@@ -401,7 +401,7 @@ public static partial class ChatGptClient
     /// Служебная шапка сообщения: кто написал, на что отвечает, что приложил.
     /// Формат описан модели в <see cref="BaseSystemPrompt"/> — менять их надо вместе.
     /// </summary>
-    private static string BuildHeader(ChatContext? context, IReadOnlyList<string> imageNames)
+    private static string BuildHeader(ChatContext? context, List<string> imageNames)
     {
         var header = new StringBuilder();
 

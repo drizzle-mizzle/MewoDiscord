@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.Json;
 
 using MewoDiscord.Helpers;
@@ -499,7 +499,7 @@ public static class YtDlpRunner
             rungs.Add(best);
         }
 
-        return rungs.OrderByDescending(r => r.Height).ToList();
+        return [.. rungs.OrderByDescending(r => r.Height)];
     }
 
     /// <summary>

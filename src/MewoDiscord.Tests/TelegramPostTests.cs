@@ -149,9 +149,9 @@ public class TelegramPostTests
     {
         var links = TelegramMediaHandler.FindLinks(text);
 
-        var link = Assert.Single(links);
-        Assert.Equal(channel, link.Channel);
-        Assert.Equal(postId, link.PostId);
+        var (Channel, PostId) = Assert.Single(links);
+        Assert.Equal(channel, Channel);
+        Assert.Equal(postId, PostId);
     }
 
     [Theory]

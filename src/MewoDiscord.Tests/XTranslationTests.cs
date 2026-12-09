@@ -44,7 +44,7 @@ public class XTranslationTests
     [InlineData(7, false)]
     public void X_ПереводИзображенийОграниченШестью(int count, bool expected)
     {
-        var post = Post(null, Enumerable.Range(1, count).Select(Photo).ToList());
+        var post = Post(null, [.. Enumerable.Range(1, count).Select(Photo)]);
 
         Assert.Equal(expected, XTranslationHandler.CanTranslateImages(post, hasAttachments: true));
     }

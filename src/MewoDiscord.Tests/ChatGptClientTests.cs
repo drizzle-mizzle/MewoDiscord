@@ -11,7 +11,7 @@ namespace MewoDiscord.Tests;
 /// сборки запросов и разбора ответов. Тесты АИ_Гпт* ходят в реальный прокси:
 /// нужен поднятый CLIProxyAPI, UseChatGpt: true и заполненные ChatGptProxy* в config.ini.
 /// </summary>
-public class ChatGptClientTests
+public class ChatGptClientTests(ITestOutputHelper testOutputHelper)
 {
     /// <summary>
     /// PNG-сигнатура — минимальное «содержимое картинки» для тестов.
@@ -20,12 +20,7 @@ public class ChatGptClientTests
 
     private static readonly byte[] _jpegBytes = [0xFF, 0xD8, 0xFF, 0xE0];
 
-    private readonly ITestOutputHelper _testOutputHelper;
-
-    public ChatGptClientTests(ITestOutputHelper testOutputHelper)
-    {
-        _testOutputHelper = testOutputHelper;
-    }
+    private readonly ITestOutputHelper _testOutputHelper = testOutputHelper;
 
     /// <summary>
     /// Указываем AppConfig на папку Files/ основного проекта — нужно тестам АИ_Гпт*.

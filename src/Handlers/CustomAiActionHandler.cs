@@ -123,7 +123,7 @@ public static class CustomAiActionHandler
     /// </summary>
     internal static bool IsPositive(string answer)
     {
-        var firstWord = new string(answer.SkipWhile(c => !char.IsLetter(c)).TakeWhile(char.IsLetter).ToArray());
+        var firstWord = new string([.. answer.SkipWhile(c => !char.IsLetter(c)).TakeWhile(char.IsLetter)]);
 
         return string.Equals(firstWord, "да", StringComparison.OrdinalIgnoreCase);
     }

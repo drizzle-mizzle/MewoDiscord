@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -56,7 +56,6 @@ public static partial class DownloadVideo
 
     public static async Task RunAsync(CustomAiActionContext context)
     {
-        var message = context.Message;
         var videoId = YoutubeLinks.FirstVideoId(context.Text);
 
         if (videoId == null)
@@ -356,7 +355,7 @@ public static partial class DownloadVideo
             if (previous != null)
             {
                 // Круг начинается с чистого места: неудачный артефакт нам больше не нужен
-                workspace.Delete(previous);
+                MediaWorkspace.Delete(previous);
             }
 
             var outputPath = workspace.PathFor($"out-{attempt}.{format}");
@@ -395,7 +394,7 @@ public static partial class DownloadVideo
 
         if (previous != null)
         {
-            workspace.Delete(previous);
+            MediaWorkspace.Delete(previous);
         }
 
         return (null, true);

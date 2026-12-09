@@ -3,13 +3,29 @@ using Discord.WebSocket;
 namespace MewoDiscord.Helpers;
 
 /// <summary>
+/// Тип общего события. Подписчик может учитывать его семантику, не разбирая готовый текст.
+/// </summary>
+public enum CommonEventKind
+{
+    Generic,
+    VoiceConversationStarted,
+    VoiceConversationEnded
+}
+
+/// <summary>
 /// Общее событие: то, что интересно всему серверу, а не только журналу канала,
 /// в котором оно случилось. Текст приходит уже готовым для общего чата — у журнала
 /// своя формулировка, и оба набора живут в messages.ini (ключи с суффиксом Common).
 /// </summary>
 /// <param name="Guild">Сервер, где случилось событие: общий чат ищется в нём.</param>
 /// <param name="Text">Текст сообщения аудита.</param>
-public sealed record CommonEvent(SocketGuild Guild, string Text);
+/// <param name="Kind">Тип события для семантической обработки подписчиком.</param>
+/// <param name="VoiceChannelId">Голосовой канал, к которому относятся начало и конец разговора.</param>
+public sealed record CommonEvent(
+    SocketGuild Guild,
+    string Text,
+    CommonEventKind Kind = CommonEventKind.Generic,
+    ulong? VoiceChannelId = null);
 
 /// <summary>
 /// Шина общих событий. Издатель (журнал голосовых каналов) объявляет событие общим

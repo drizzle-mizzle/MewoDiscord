@@ -327,7 +327,7 @@ public static class BotMessages
     #region Internals
 
     private static string MessagesPath => Path.Combine(AppConfig.FilesDirectory, "messages.ini");
-    private static volatile Dictionary<string, string> _templates = new();
+    private static volatile Dictionary<string, string> _templates = [];
 
     /// <summary>
     /// Вотчер перечитки: хранится полем, чтобы не быть собранным сборщиком мусора —

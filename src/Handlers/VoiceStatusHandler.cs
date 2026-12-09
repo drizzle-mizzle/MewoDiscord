@@ -165,7 +165,11 @@ public static class VoiceStatusHandler
 
                 // Общим объявляем в любом случае, даже без журнала: общий чат ждёт пары
                 // к «закончился разговор». Ссылка при этом будет только если журнал есть
-                await PublishCommonAsync(channel, BotMessages.VoiceConversationStartedCommon(name, channel.Mention), root);
+                await PublishCommonAsync(
+                    channel,
+                    BotMessages.VoiceConversationStartedCommon(name, channel.Mention),
+                    root,
+                    CommonEventKind.VoiceConversationStarted);
             }
         }
 
@@ -192,7 +196,8 @@ public static class VoiceStatusHandler
 
         await AnnounceAsync(channel,
             BotMessages.VoiceConversationEnded(channel.Mention),
-            BotMessages.VoiceConversationEndedCommon(channel.Mention));
+            BotMessages.VoiceConversationEndedCommon(channel.Mention),
+            CommonEventKind.VoiceConversationEnded);
 
         CloseSession(channel.Id);
     }
@@ -390,11 +395,12 @@ public static class VoiceStatusHandler
     /// Пишет сообщение в журнал и объявляет событие общим. Тексты разные: в треде,
     /// названном по каналу, его имя лишнее, а в общем чате — обязательно.
     /// </summary>
-    private static async Task AnnounceAsync(SocketVoiceChannel channel, string journalText, string commonText)
+    private static async Task AnnounceAsync(
+        SocketVoiceChannel channel, string journalText, string commonText, CommonEventKind commonKind)
     {
         var journalMessage = await JournalAsync(channel.Id, journalText);
 
-        await PublishCommonAsync(channel, commonText, journalMessage);
+        await PublishCommonAsync(channel, commonText, journalMessage, commonKind);
     }
 
     /// <summary>
@@ -402,7 +408,8 @@ public static class VoiceStatusHandler
     /// лёг особым путём. К тексту дописывается ссылка на ту же строку журнала, если журнал
     /// есть. Приватные каналы не публикуют ничего — анонс раскрыл бы скрытый канал.
     /// </summary>
-    private static async Task PublishCommonAsync(SocketVoiceChannel channel, string text, IUserMessage? journalMessage)
+    private static async Task PublishCommonAsync(
+        SocketVoiceChannel channel, string text, IUserMessage? journalMessage, CommonEventKind kind)
     {
         if (IsPrivateChannel(channel))
         {
@@ -414,7 +421,7 @@ public static class VoiceStatusHandler
             text = BotMessages.VoiceCommonWithLink(text, journalMessage.GetJumpUrl());
         }
 
-        await CommonEvents.PublishAsync(new CommonEvent(channel.Guild, text));
+        await CommonEvents.PublishAsync(new CommonEvent(channel.Guild, text, kind, channel.Id));
     }
 
     /// <summary>
@@ -565,7 +572,7 @@ public static class VoiceStatusHandler
                         break;
 
                     case AloneAlarm.Disconnect:
-                        await DisconnectAloneAsync(channelId, watch, loner!);
+                        await DisconnectAloneAsync(channelId, loner!);
                         break;
 
                     case AloneAlarm.Ask:
@@ -611,7 +618,7 @@ public static class VoiceStatusHandler
     /// удавшегося отключения: не вышло (нет права «Перемещать участников») — не было
     /// и исключения.
     /// </summary>
-    private static async Task DisconnectAloneAsync(ulong channelId, AloneWatch watch, SocketGuildUser user)
+    private static async Task DisconnectAloneAsync(ulong channelId, SocketGuildUser user)
     {
         await DropAloneWatchAsync(channelId);
 

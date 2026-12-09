@@ -12,9 +12,12 @@ Discord bot for a small friend server. Built with .NET 10.0 and [Discord.NET](ht
   ping and an "I'm still here" button; a minute without an answer disconnects the user from voice
   (needs the Move Members permission). Pressing the button restarts the half hour; anyone else
   pressing it is turned away
-- **Common events** — conversation start/end and the start of a stream are published on a small event bus
-  and relayed to the general chat, so the server sees an invitation to join without the rest of the log.
-  Private voice channels never publish: their log deliberately stays inside the channel
+- **Common events** — conversation start/end are published on a small event bus and relayed to the
+  general chat, so the server sees an invitation to join without the rest of the log. If a conversation
+  lasts less than a minute, the relay deletes its start message and skips the end message; exactly one
+  minute keeps both. If the start is unknown after a restart, the end is posted normally. Stream events
+  stay in the activity log. Private voice channels never publish: their log deliberately stays inside
+  the channel
 - **Lonely channel rename** — when someone is left alone in a public voice channel, its name is replaced
   with a fixed phrase after 5 seconds and restored as soon as anyone else joins or the channel empties;
   original names are persisted to disk, so a crash cannot leave a channel stuck with the wrong name

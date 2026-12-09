@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
 using BogaNet.BWF;
@@ -10,7 +10,7 @@ using MewoDiscord.Utils;
 
 namespace MewoDiscord.Handlers;
 
-public static class MessageHandler
+public static partial class MessageHandler
 {
     private const int ShortContextMessages = 10;
     private const int ShortContextMaxChars = 500;
@@ -32,23 +32,17 @@ public static class MessageHandler
     /// Регулярка по корням мата (фоллбэк, если BogaNet и словарь не нашли).
     /// Источник: https://gist.github.com/imDaniX/8449f40655fcc1b92ae8d756cbca1264
     /// </summary>
-    private static readonly Regex _swearRegex = new(
-        @"\b(?:(?:(?:у|[нз]а|(?:хитро|не)?вз?[ыьъ]|с[ьъ]|(?:и|ра)[зс]ъ?|(?:о[тб]|п[оа]д)[ьъ]?|(?:.\B)+?[оаеи\-])\-?)?(?:[её](?:б(?!о[рй]|рач)|п[уа](?:ц|тс))|и[пб][ае][тцд][ьъ]).*?|(?:(?:н[иеа]|(?:ра|и)[зс]|[зд]?[ао](?:т|дн[оа])?|с(?:м[еи])?|а[пб]ч|в[ъы]?|пр[еи])\-?)?ху(?:[яйиеёю]|л+и(?!ган)).*?|бл(?:[эя]|еа?)(?:[дт][ьъ]?)?|\S*?(?:п(?:[иеё]зд|ид[аое]?р|ед(?:р(?!о)|[аое]р|ик)|охую)|бля(?:[дбц]|тс)|[ое]ху[яйиеё]|хуйн).*?|(?:о[тб]?|про|на|вы)?м(?:анд(?:[ауеыи](?:л(?:и[сзщ])?[ауеиы])?|ой|[ао]в.*?|юк(?:ов|[ауи])?|е[нт]ь|ища)|уд(?:[яаиое].+?|е?н(?:[ьюия]|ей))|[ао]л[ао]ф[ьъ](?:[яиюе]|[еёо]й))|елд[ауые].*?|ля[тд]ь|(?:[нз]а|по)х)\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex _swearRegex = MyRegex();
 
     /// <summary>
     /// Регулярка для удаления разделителей между кириллическими буквами (п.и.з.д.а, х*у*й, б л я).
     /// </summary>
-    private static readonly Regex _separatorRegex = new(
-        @"(?<=\p{IsCyrillic})[.\-*_]+(?=\p{IsCyrillic})",
-        RegexOptions.Compiled);
+    private static readonly Regex _separatorRegex = MyRegex1();
 
     /// <summary>
     /// Регулярка для схлопывания повторяющихся букв (хуууууй → хуй).
     /// </summary>
-    private static readonly Regex _repeatedCharsRegex = new(
-        @"(.)\1+",
-        RegexOptions.Compiled);
+    private static readonly Regex _repeatedCharsRegex = RepeatedCharsRegex();
 
     /// <summary>
     /// Одиночные матерные слова из словаря (для поиска по токенам).
@@ -58,7 +52,7 @@ public static class MessageHandler
     /// <summary>
     /// Включён ли режим Анти-быдло. По умолчанию включён, сбрасывается при рестарте.
     /// </summary>
-    public static bool IsCensorEnabled = true;
+    public static bool IsCensorEnabled { get; set; } = true;
 
     public static void Initialize()
     {
@@ -199,10 +193,9 @@ public static class MessageHandler
     {
         var matches = _swearRegex.Matches(text);
 
-        return matches
+        return [.. matches
             .Select(m => m.Value)
-            .Distinct()
-            .ToList();
+            .Distinct()];
     }
 
     /// <summary>
@@ -226,7 +219,7 @@ public static class MessageHandler
             }
         }
 
-        return result.Count > 0 ? result : normalizedBadWords.ToList();
+        return result.Count > 0 ? result : [.. normalizedBadWords];
     }
 
     /// <summary>
@@ -330,7 +323,7 @@ public static class MessageHandler
                 .Distinct()
                 .ToList();
 
-            _swearWords = entries.Where(e => !e.Contains(' ')).ToHashSet();
+            _swearWords = [.. entries.Where(e => !e.Contains(' '))];
         }
         catch (Exception ex)
         {
@@ -476,9 +469,7 @@ public static class MessageHandler
     /// <summary>
     /// Регулярка для Discord-упоминаний: &lt;@123&gt;, &lt;@!123&gt;, &lt;#123&gt;, &lt;@&amp;123&gt;.
     /// </summary>
-    private static readonly Regex _mentionRegex = new(
-        @"<(?:@!?|#|@&)(\d+)>",
-        RegexOptions.Compiled);
+    private static readonly Regex _mentionRegex = MentionRegex();
 
     /// <summary>
     /// Заменяет Discord-упоминания в тексте на отображаемые имена.
@@ -668,4 +659,15 @@ public static class MessageHandler
 
         public DateTime LastViolationTime { get; set; }
     }
+
+    [GeneratedRegex(@"\b(?:(?:(?:у|[нз]а|(?:хитро|не)?вз?[ыьъ]|с[ьъ]|(?:и|ра)[зс]ъ?|(?:о[тб]|п[оа]д)[ьъ]?|(?:.\B)+?[оаеи\-])\-?)?(?:[её](?:б(?!о[рй]|рач)|п[уа](?:ц|тс))|и[пб][ае][тцд][ьъ]).*?|(?:(?:н[иеа]|(?:ра|и)[зс]|[зд]?[ао](?:т|дн[оа])?|с(?:м[еи])?|а[пб]ч|в[ъы]?|пр[еи])\-?)?ху(?:[яйиеёю]|л+и(?!ган)).*?|бл(?:[эя]|еа?)(?:[дт][ьъ]?)?|\S*?(?:п(?:[иеё]зд|ид[аое]?р|ед(?:р(?!о)|[аое]р|ик)|охую)|бля(?:[дбц]|тс)|[ое]ху[яйиеё]|хуйн).*?|(?:о[тб]?|про|на|вы)?м(?:анд(?:[ауеыи](?:л(?:и[сзщ])?[ауеиы])?|ой|[ао]в.*?|юк(?:ов|[ауи])?|е[нт]ь|ища)|уд(?:[яаиое].+?|е?н(?:[ьюия]|ей))|[ао]л[ао]ф[ьъ](?:[яиюе]|[еёо]й))|елд[ауые].*?|ля[тд]ь|(?:[нз]а|по)х)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, "ru-RU")]
+    private static partial Regex MyRegex();
+    [GeneratedRegex(@"(?<=\p{IsCyrillic})[.\-*_]+(?=\p{IsCyrillic})", RegexOptions.Compiled)]
+    private static partial Regex MyRegex1();
+
+    [GeneratedRegex(@"(.)\1+", RegexOptions.Compiled)]
+    private static partial Regex RepeatedCharsRegex();
+
+    [GeneratedRegex(@"<(?:@!?|#|@&)(\d+)>", RegexOptions.Compiled)]
+    private static partial Regex MentionRegex();
 }

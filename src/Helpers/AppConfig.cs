@@ -175,7 +175,7 @@ public static class AppConfig
     internal static string StateDirectory { get; set; } = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "state");
 
     private static string ConfigPath => Path.Combine(FilesDirectory, "config.ini");
-    private static volatile Dictionary<string, Dictionary<string, string>> _sections = new();
+    private static volatile Dictionary<string, Dictionary<string, string>> _sections = [];
 
     /// <summary>
     /// Вотчер перечитки. Хранится полем не для использования, а чтобы жить: работающий
@@ -298,7 +298,7 @@ public static class AppConfig
 
                 if (!sections.ContainsKey(currentSection))
                 {
-                    sections[currentSection] = new Dictionary<string, string>();
+                    sections[currentSection] = [];
                 }
 
                 continue;

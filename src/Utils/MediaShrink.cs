@@ -1,4 +1,4 @@
-﻿namespace MewoDiscord.Utils;
+namespace MewoDiscord.Utils;
 
 /// <summary>
 /// Расчёт параметров пережатия под заданный размер. Цель считается напрямую из размера
@@ -103,7 +103,7 @@ public static class MediaShrink
         long actualBytes,
         long targetBytes,
         FfmpegRunner.MediaInfo info,
-        double outputSeconds) => kind switch
+        double _) => kind switch
         {
             ShrinkKind.Video => CorrectVideo(previous, actualBytes, targetBytes, info),
             ShrinkKind.Audio => CorrectAudio(previous, actualBytes, targetBytes),

@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.Json;
 
 using MewoDiscord.Helpers;
@@ -648,7 +648,7 @@ public static class FfmpegRunner
     /// split нужен, чтобы один и тот же поток кадров ушёл и на построение палитры,
     /// и на раскраску по ней.
     /// </summary>
-    private static void AppendGif(List<string> arguments, IReadOnlyList<string> filters, int colors)
+    private static void AppendGif(List<string> arguments, List<string> filters, int colors)
     {
         var chain = filters.Count > 0 ? string.Join(',', filters) + "," : string.Empty;
         var palette = colors > 0 ? $"palettegen=max_colors={colors}:stats_mode=diff" : "palettegen=stats_mode=diff";

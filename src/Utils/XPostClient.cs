@@ -138,7 +138,7 @@ public static class XPostClient
         }
 
         // Настоящий токен нули из себя выбрасывает — повторяем и это
-        var token = new string(digits.ToArray()).Replace("0", string.Empty);
+        var token = new string([.. digits]).Replace("0", string.Empty);
         return token.Length > 0 ? token : "1";
     }
 
@@ -363,12 +363,11 @@ public static class XPostClient
             return [];
         }
 
-        return variants.EnumerateArray()
+        return [.. variants.EnumerateArray()
             .Where(variant => JsonRead.Text(variant, "content_type") == "video/mp4")
             .OrderByDescending(variant => JsonRead.Number(variant, "bitrate"))
             .Select(variant => JsonRead.Text(variant, "url"))
-            .OfType<string>()
-            .ToList();
+            .OfType<string>()];
     }
 
     /// <summary>

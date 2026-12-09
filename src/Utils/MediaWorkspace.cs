@@ -118,7 +118,7 @@ public sealed class MediaWorkspace : IDisposable
     /// <summary>
     /// Сносит неудачный артефакт: следующий круг пережатия начинается с чистого места.
     /// </summary>
-    public void Delete(string path)
+    public static void Delete(string path)
     {
         try
         {

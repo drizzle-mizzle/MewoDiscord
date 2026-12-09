@@ -6,22 +6,17 @@ namespace MewoDiscord.Handlers;
 /// LRU с фиксированным TTL и файловым хранилищем. Новые записи вытесняют давно не использованные;
 /// просроченные удаляются при обращении и фоновой очистке, включая их каталоги на диске.
 /// </summary>
-internal sealed class XTranslationMessageCache
+internal sealed class XTranslationMessageCache(string rootDirectory)
 {
     public const int MaxEntries = 20;
 
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan CleanupInterval = TimeSpan.FromMinutes(5);
 
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private readonly Dictionary<ulong, XTranslationMessage> _entries = [];
 
-    public XTranslationMessageCache(string rootDirectory)
-    {
-        RootDirectory = Path.GetFullPath(rootDirectory);
-    }
-
-    public string RootDirectory { get; }
+    public string RootDirectory { get; } = Path.GetFullPath(rootDirectory);
 
     public int Count
     {
@@ -85,7 +80,7 @@ internal sealed class XTranslationMessageCache
 
     public bool TryGet(ulong messageId, DateTimeOffset now, out XTranslationMessage? entry)
     {
-        XTranslationMessage? expired = null;
+        XTranslationMessage? expired;
 
         lock (_sync)
         {

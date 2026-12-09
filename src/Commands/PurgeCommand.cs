@@ -143,7 +143,7 @@ public class PurgeCommand : InteractionModuleBase<SocketInteractionContext>
 
             if (user is not null)
             {
-                list = list.Where(m => m.Author.Id == user.Id).ToList();
+                list = [.. list.Where(m => m.Author.Id == user.Id)];
             }
 
             allMessages.AddRange(list);

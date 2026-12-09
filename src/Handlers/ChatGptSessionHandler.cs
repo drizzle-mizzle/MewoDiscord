@@ -1,4 +1,4 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 using Discord;
 using Discord.WebSocket;
 using MewoDiscord.AiActionsProcessors;
@@ -287,7 +287,7 @@ public static partial class ChatGptSessionHandler
 
         var allowedMentions = new AllowedMentions
         {
-            UserIds = mentioned.ToList(),
+            UserIds = [.. mentioned],
             MentionRepliedUser = false
         };
 
@@ -327,7 +327,7 @@ public static partial class ChatGptSessionHandler
         // Текст без картинок: последний чанк уходит обычным сообщением,
         // с картинками — они прикрепляются к последнему сообщению
         var plainChunks = images.Count > 0 ? chunks.Count : chunks.Count - 1;
-        IUserMessage? last = null;
+        Discord.Rest.RestUserMessage? last = null;
         var first = true;
 
         for (var i = 0; i < plainChunks; i++)

@@ -12,7 +12,7 @@ public class ChatGptSession
     /// <summary>
     /// История ходов диалога. Обрезается до <see cref="ChatGptClient.MaxHistoryTurns"/>.
     /// </summary>
-    internal List<ChatGptClient.ChatTurn> History { get; } = new();
+    internal List<ChatGptClient.ChatTurn> History { get; } = [];
 
     /// <summary>
     /// Последняя сгенерированная картинка: подмешивается в следующий запрос,

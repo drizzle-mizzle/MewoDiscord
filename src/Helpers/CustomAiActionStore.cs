@@ -67,7 +67,7 @@ public static class CustomAiActionStore
     /// Порядок важен: HIT_PROMPT'ы пробуются по очереди до первого попадания.
     /// </summary>
     public static IReadOnlyList<CustomAiAction> ByGate(CustomAiActionGate gate) =>
-        _actions.Where(a => a.Gate == gate).ToList();
+        [.. _actions.Where(a => a.Gate == gate)];
 
     /// <summary>
     /// Загружает действия с диска и подписывается на изменения каталога.
