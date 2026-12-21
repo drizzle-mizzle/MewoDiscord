@@ -14,6 +14,87 @@ public class StreamingReportTests
     private static readonly DateTimeOffset _now = new(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public async Task ПрямаяСводкаСентябрьДекабрьЧитаетТолькоЛокальнуюИсториюОдинРазДоЗапросаМодели()
+    {
+        const string query = "<@123> суммаризируй чат в этом канале за сентябрь-декабрь";
+        var pages = 0;
+        var reports = new ChannelReports(() => throw new InvalidOperationException(), _ => false,
+            (_, _) => throw new InvalidOperationException(), NeverSummarize, query, () => false);
+        var history = Source(5, onPage: () => pages++, query: query, reports: reports, transform: (index, item) =>
+            item with { Id = SnowflakeUtils.ToSnowflake(_now.AddMonths(1 - index).AddMinutes(-1)) });
+        using var job = new ReportJob();
+        var tools = new ChatTools(null, history, job: job);
+        var turn = new ChatGptClient.ChatTurn("user", query, []);
+        var prepared = await tools.PrepareAsync([turn]);
+        var text = Assert.Single(prepared!).Text;
+        Assert.Contains("row-1", text);
+        Assert.Contains("row-4", text);
+        Assert.DoesNotContain("row-5", text);
+        Assert.Equal(4, job.Read);
+        Assert.Equal(text, Assert.Single(tools.WithResults([turn])).Text);
+        Assert.Equal(1, pages);
+        Assert.Empty(tools.Available());
+    }
+
+    [Theory]
+    [InlineData("Да", 42, 1, true)]
+    [InlineData("Именно так, давай", 42, 1, true)]
+    [InlineData("Да", 43, 1, false)]
+    [InlineData("Да", 42, 15, false)]
+    [InlineData("Нет, за октябрь", 42, 1, false)]
+    public async Task УточнениеСводкиСохраняетПериодТолькоДляАвтора(string reply, ulong requester, int minutes, bool pending)
+    {
+        const string query = "Нужна сводка за сентябрь-декабрь";
+        var at = _now.AddMinutes(-minutes);
+        var previous = new ChatTools(null, Source(0, query: query, requester: 42, time: at), at);
+        var turn = previous.Remember(new("user", query, []), 10, query, new(), false);
+        var session = new ChatGptSession();
+        session.Commit(turn, new("За весь период?", []), 11);
+        var history = Source(4, query: reply, requester: requester, time: at);
+        history.BindReportFollowUp(session.History.Last(), 11);
+        Assert.Equal(pending, history.FollowUp != null);
+        var tools = new ChatTools(null, history);
+        Assert.False(tools.Job.Started);
+        if (pending)
+        {
+            Assert.Contains("pending local summary", tools.Hint);
+            Assert.Contains("summarize_period", tools.Available());
+            Assert.DoesNotContain("read_period", tools.Available());
+            Assert.DoesNotContain("channel_stats", tools.Available());
+            Assert.Contains("row-4", (await tools.ExecuteAsync("summarize_period", "{}")).Text);
+            Assert.Equal(4, tools.Job.Read);
+            Assert.StartsWith("2026-09-01", history.ReportStart);
+        }
+        else if (reply == "Да")
+        {
+            Assert.DoesNotContain("summarize_period", tools.Available());
+        }
+    }
+
+    [Fact]
+    public async Task ОшибкаСоединенияПриСжатииСохраняетсяВЖурналеБезТекстаИсключения()
+    {
+        var failure = ChatGptClient.ProxyFailure.FromException(new HttpRequestException("private"));
+        var failed = new ChatGptClient.ProxyResponse(null, Failure: failure).FailedReply;
+        Assert.DoesNotContain("private", failure.Reason);
+        var memory = new SessionMemory();
+        const string query = "Сделай сводку канала <#2> за месяц";
+        var reports = new ChannelReports(() => [new(2, "чат")], _ => true, (_, _) => Source(7, padding: 8100),
+            (_, _) => throw new DigestRequestException(failed), query);
+        using var job = new ReportJob();
+        var tools = new ChatTools(null, Source(0, query: query, reports: reports), job: job, memory: memory);
+        await tools.ExecuteAsync("summarize_channels", "{}");
+        Assert.Same(failed, job.DigestFailure);
+        var operation = Assert.Single(memory.Operations);
+        Assert.Equal("proxy_connection", operation.Code);
+        Assert.True(operation.Retryable);
+        Assert.True(operation.ReadAnyMessages);
+        tools.RecordResponseFailure(new ChatGptClient.ProxyResponse(null,
+            Failure: ChatGptClient.ProxyFailure.FromException(new TaskCanceledException())).FailedReply);
+        Assert.Equal("proxy_timeout", memory.Operations[memory.Operations.Count - 1].Code);
+    }
+
+    [Fact]
     public async Task ПятьТысячСообщенийОтНачалаДоКонцаМесяцаБезПовторногоЧтения()
     {
         var pages = 0;
@@ -341,7 +422,8 @@ public class StreamingReportTests
     private static Task<string> NeverSummarize(string _, CancellationToken token) => throw new InvalidOperationException();
 
     private static ChannelHistory Source(int total, ulong channelId = 2, Action? onPage = null, string query = Query,
-        ChannelReports? reports = null, int padding = 0, Func<int, ChannelMessage, ChannelMessage>? transform = null)
+        ChannelReports? reports = null, int padding = 0, Func<int, ChannelMessage, ChannelMessage>? transform = null,
+        ulong requester = 0, DateTimeOffset? time = null)
     {
         var prefix = new string('a', padding);
         var offset = 0;
@@ -355,7 +437,7 @@ public class StreamingReportTests
             for (var i = 0; i < count && offset < total; i++)
             {
                 var index = ++offset;
-                var id = SnowflakeUtils.ToSnowflake(_now.AddMinutes(-index * (total == 5000 ? 8 : 1)));
+                var id = SnowflakeUtils.ToSnowflake((time ?? _now).AddMinutes(-index * (total == 5000 ? 8 : 1)));
                 if (id >= before)
                 {
                     throw new InvalidOperationException();
@@ -372,7 +454,7 @@ public class StreamingReportTests
         }
 
         return new ChannelHistory(1, channelId, start, end, 160, Page, _ => throw new InvalidOperationException(),
-            clock: new(_now, TimeZoneInfo.Utc), query: query)
-        { Reports = reports };
+            clock: new(time ?? _now, TimeZoneInfo.Utc), query: query)
+        { Reports = reports, RequesterId = requester };
     }
 }

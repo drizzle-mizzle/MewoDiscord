@@ -1,24 +1,51 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using Discord;
+using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
 
 namespace MewoDiscord.Chat.History;
+
+internal sealed record PendingReport(ulong Requester, HistoryPeriod Period, string Question);
 
 internal sealed partial class ChannelHistory
 {
     internal Func<bool>? CheckLocalAccess { get; init; }
     internal string Query => query;
     internal ulong ChannelId => channelId;
-    internal string? ReportStart => _period is { } period ? clock!.Format(period.Start) : null;
-    internal string? ReportEnd => _period is { } period ? clock!.Format(period.End) : null;
+    private HistoryPeriod? ReportPeriod => _period ?? FollowUp?.Period;
+    internal string? ReportStart => ReportPeriod is { } period ? clock!.Format(period.Start) : null;
+    internal string? ReportEnd => ReportPeriod is { } period ? clock!.Format(period.End) : null;
     internal string LinkPrefix => $"https://discord.com/channels/{guildId}/";
     internal ulong RequesterId { get; init; }
+
+    internal PendingReport? FollowUp { get; private set; }
+
+    internal PendingReport? PendingSummary => RequesterId != 0 && Reports?.Explicit != true &&
+        _period is { } period && ChannelReports.WantsSummary(query)
+        ? new(RequesterId, period, ChatInputBudget.LimitText(query, 2048)) : null;
+
+    internal void BindReportFollowUp(ChatGptClient.ChatTurn? last, ulong anchor)
+    {
+        if (clock == null || _period != null || _remaining == 0 || Reports?.Explicit == true ||
+            RequesterId == 0 || QuotedId != null && QuotedId != anchor ||
+            last is not { Role: "assistant", Trace: { Channels.Length: 0, PendingReport: { } report } trace } ||
+            RequesterId != report.Requester || !last.Text.Contains('?') || CheckLocalAccess?.Invoke() == false)
+        {
+            return;
+        }
+
+        var elapsed = SnowflakeUtils.FromSnowflake(_current) - trace.At;
+        if (elapsed >= TimeSpan.Zero && elapsed <= TimeSpan.FromMinutes(10))
+        {
+            FollowUp = report;
+        }
+    }
 
     internal async Task<ReportResult> ReportAsync(ReportJob job, int bytes, bool statistics,
         Func<string, CancellationToken, Task<string>> summarize, Func<bool> allowed, bool direct)
     {
-        if (_period == null || clock == null || !allowed())
+        if (ReportPeriod == null || clock == null || !allowed())
         {
             throw new InvalidOperationException();
         }
@@ -27,7 +54,8 @@ internal sealed partial class ChannelHistory
         var rows = new List<string>();
         var size = 0;
         DateTimeOffset? previous = null;
-        await using var reducer = new ReportReducer(job, summarize, allowed, query, PeriodHint!, channelId);
+        await using var reducer = new ReportReducer(job, summarize, allowed, FollowUp?.Question ?? query,
+            $"[requested period: {ReportStart} to {ReportEnd}, end exclusive]", channelId);
         await foreach (var item in StreamPeriodAsync(job, result, allowed, job.Token))
         {
             var time = SnowflakeUtils.FromSnowflake(item.Id);
@@ -121,7 +149,7 @@ internal sealed partial class ChannelHistory
     private async IAsyncEnumerable<ChannelMessage> StreamPeriodAsync(ReportJob job, ReportResult result,
         Func<bool> allowed, [EnumeratorCancellation] CancellationToken token)
     {
-        var period = _period!.Value;
+        var period = ReportPeriod!.Value;
         var lower = SnowflakeUtils.ToSnowflake(period.Start);
         var before = Math.Min(_current, SnowflakeUtils.ToSnowflake(period.End));
         while (before > lower)

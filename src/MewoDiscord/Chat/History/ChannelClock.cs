@@ -72,6 +72,42 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
         }
 
         var today = Local.Date;
+        foreach (Match months in MonthRangeRegex().Matches(text))
+        {
+            var first = MonthNumber(months.Groups["from"].Value);
+            if (first == 0)
+            {
+                continue;
+            }
+
+            var last = MonthNumber(months.Groups["to"].Value);
+            if (last == 0)
+            {
+                return null;
+            }
+
+            var crossesYear = last < first ? 1 : 0;
+            var hasStart = int.TryParse(months.Groups["startYear"].Value, out var startYear);
+            var hasEnd = int.TryParse(months.Groups["endYear"].Value, out var endYear);
+            if (!hasStart)
+            {
+                startYear = hasEnd ? endYear - crossesYear : today.Year - (first > today.Month ? 1 : 0);
+            }
+
+            if (!hasEnd)
+            {
+                endYear = startYear + crossesYear;
+            }
+
+            if (startYear < 2015 || startYear > today.Year || endYear < startYear || endYear > today.Year + 1)
+            {
+                return null;
+            }
+
+            var end = new DateTime(endYear, last, 1);
+            return LocalRange(new DateTime(startYear, first, 1), months.Groups["until"].Success ? end : end.AddMonths(1));
+        }
+
         if (YearRegex().Match(text) is { Success: true } year)
         {
             var start = new DateTime(today.Year - (year.Groups["previous"].Success ? 1 : 0), 1, 1);
@@ -174,7 +210,7 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
         return end == null ? null : LocalRange(from, match.Groups["inclusive"].Success ? end.Value.AddDays(1) : end);
     }
 
-    private static DateTime? MonthStart(string name, DateTime today, string year)
+    private static int MonthNumber(string name)
     {
         var index = Array.IndexOf(_russian.DateTimeFormat.MonthGenitiveNames, name);
         if (index < 0)
@@ -187,13 +223,19 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
             index = Array.IndexOf(_prepositionalMonths, name);
         }
 
-        if (index is < 0 or >= 12)
+        return index is < 0 or >= 12 ? 0 : index + 1;
+    }
+
+    private static DateTime? MonthStart(string name, DateTime today, string year)
+    {
+        var month = MonthNumber(name);
+        if (month == 0)
         {
             return null;
         }
 
-        var selectedYear = year.Length == 0 ? today.Year - (index >= today.Month ? 1 : 0) : int.Parse(year, CultureInfo.InvariantCulture);
-        return selectedYear >= 2015 && selectedYear <= today.Year ? new DateTime(selectedYear, index + 1, 1) : null;
+        var selectedYear = year.Length == 0 ? today.Year - (month > today.Month ? 1 : 0) : int.Parse(year, CultureInfo.InvariantCulture);
+        return selectedYear >= 2015 && selectedYear <= today.Year ? new DateTime(selectedYear, month, 1) : null;
     }
 
     private static DateTime? Date(string raw, DateTime today)
@@ -255,6 +297,9 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
 
     [GeneratedRegex(@"\b(?:с\s+начала\s+(?:этой\s+|этого\s+)?(?<unit>[а-я]+)(?:\s+(?<year>[0-9]{4}))?|за\s+(?<previous>прошлую|прошлый)\s+(?<unit>неделю|месяц|год))" + EndDatePattern)]
     private static partial Regex CalendarRegex();
+
+    [GeneratedRegex(@"\b(?:за|в|с(?:\s+начала)?)\s+(?<from>[а-я]+)(?:\s+(?<startYear>[0-9]{4}))?(?:\s*[-–—]\s*|\s+(?:по|(?<until>до))\s+)(?<to>[а-я]+)(?:\s+(?<endYear>[0-9]{4}))?\b")]
+    private static partial Regex MonthRangeRegex();
 
     [GeneratedRegex(@"\b(?:за|(?<in>в))\s+(?<month>[а-я]+)(?:\s+(?<year>[0-9]{4}))?\b")]
     private static partial Regex MonthRegex();

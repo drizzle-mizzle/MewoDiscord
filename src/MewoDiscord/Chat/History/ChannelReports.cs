@@ -31,9 +31,13 @@ internal sealed partial class ChannelReports(
     internal bool PreviewOnly { get; } = PreviewRegex().IsMatch(query);
 
     internal static bool IsDirectSummary(string text) =>
-        MentionRegex().IsMatch(text) && SummaryCommandRegex().IsMatch(text) && !PreviewRegex().IsMatch(text);
+        SummaryCommandRegex().IsMatch(text) && !PreviewRegex().IsMatch(text) &&
+        (MentionRegex().IsMatch(text) || (!GroupRegex().IsMatch(text) && !text.Contains('#') && LocalSummaryRegex().IsMatch(text)));
 
-    internal bool SummaryBlocked => _requested.Count == 1 && query.Contains("сводк", StringComparison.OrdinalIgnoreCase)
+    internal static bool WantsSummary(string text) =>
+        text.Contains("сводк", StringComparison.OrdinalIgnoreCase) || text.Contains("суммаризируй", StringComparison.OrdinalIgnoreCase);
+
+    internal bool SummaryBlocked => _requested.Count == 1 && WantsSummary(query)
         && !allowed(_requested.Single());
 
     internal bool CanRead => !PreviewOnly && !Ran && _directReads < 3;
@@ -265,8 +269,13 @@ internal sealed partial class ChannelReports(
         }
     }
 
-    [GeneratedRegex(@"^\s*(?:<@!?\d+>[\s,]*)?(?:(?:ну[ -]ка|пожалуйста|давай)[\s,]+)*(?:(?:сделай|составь|подготовь|собери|дай|покажи)\s+(?:(?:мне|нам|краткую|подробную|пожалуйста)\s+){0,3})?сводк[ау]\b", RegexOptions.IgnoreCase)]
+    private const string SummaryPrefix = @"^\s*(?:<@!?\d+>[\s,]*)?(?:(?:ну[ -]ка|пожалуйста|давай)[\s,]+)*(?:суммаризируй|(?:(?:сделай|составь|подготовь|собери|дай|покажи)\s+(?:(?:мне|нам|краткую|подробную|пожалуйста)\s+){0,3})?сводк[ау])\b";
+
+    [GeneratedRegex(SummaryPrefix, RegexOptions.IgnoreCase)]
     private static partial Regex SummaryCommandRegex();
+
+    [GeneratedRegex(SummaryPrefix + @"(?:\s+(?:чата?|переписк[уи]))?\s+(?:в этом (?:канале|чате)|этого (?:канала|чата)|здесь|тут)\s+(?:за|с|в)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex LocalSummaryRegex();
 
     [GeneratedRegex(@"<#([0-9]+)>")]
     private static partial Regex MentionRegex();

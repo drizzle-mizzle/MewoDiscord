@@ -38,6 +38,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     {
         history?.Hint,
         history?.ImageSearchHint,
+        history?.FollowUp == null ? null : $"[pending local summary: {history.ReportStart} to {history.ReportEnd}, end exclusive. Use summarize_period only if the requester confirms the previous summary.]",
         history?.PeriodHint is { } period ? $"{period}\n[message links: {history.LinkPrefix}CHANNEL_ID/MESSAGE_ID]" : null,
         MemoryHint()
     }.Where(part => !string.IsNullOrEmpty(part)));
@@ -69,22 +70,22 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             return WithResults(turns);
         }
 
-        if (history?.Reports == null || !history.CanReadPeriod || !ChannelReports.IsDirectSummary(history.Query))
+        if (history?.CanReadPeriod != true || !ChannelReports.IsDirectSummary(history.Query))
         {
             return turns;
         }
 
-        // Упоминания уже ограничивают выборку на стороне бота.
         if (!Job.Started)
         {
-            await ExecuteAsync("summarize_channels", "{}");
+            var tool = history.Reports?.Explicit == true ? "summarize_channels" : "summarize_period";
+            await ExecuteAsync(tool, "{}");
             if (!Job.Started)
             {
                 Job.AccessDenied = true;
             }
 
-            BotLogger.Information("Чат: сводка по упоминанию, каналов {Channels}, прочитано {Read}, пропущено {Skipped}",
-                Job.Channels, Job.Read, history.Reports.Skipped);
+            BotLogger.Information("Чат: {Tool}, период {From} — {To}, каналов {Channels}, прочитано {Read}, пропущено {Skipped}",
+                tool, history.ReportStart!, history.ReportEnd!, Job.Channels, Job.Read, history.Reports?.Skipped ?? 0);
         }
 
         return Job.Token.IsCancellationRequested || !Job.CanDeliver || Job.Channels == 0 || EmptyReport
@@ -111,7 +112,11 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             yield break;
         }
 
-        if (history?.CanReadPeriod == true && _remaining >= 4096)
+        if (history?.FollowUp != null && _remaining >= 4096)
+        {
+            yield return "summarize_period";
+        }
+        else if (history?.CanReadPeriod == true && _remaining >= 4096)
         {
             if (history.Reports?.PreviewOnly != true)
             {
@@ -227,7 +232,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
             _requiresHistory |= name is "search_images" or "inspect_images" || name == "get_avatar" && history != null &&
                 ulong.TryParse(Option("user"), out var userId) && history.HasVisibleAuthor(userId);
-            var summary = history?.CanReadPeriod == true && history.Query.Contains("сводк", StringComparison.OrdinalIgnoreCase);
+            var summary = history?.CanReadPeriod == true && ChannelReports.WantsSummary(history.Query);
             var reportBytes = _remaining - 64;
             var ids = name is "channel_stats" or "summarize_channels" && args.TryGetProperty("ids", out _) ? Strings("ids") : [];
             async Task<ChatTurn> ReportAsync(ChannelReports reports, string[] ids, bool statistics = false) =>

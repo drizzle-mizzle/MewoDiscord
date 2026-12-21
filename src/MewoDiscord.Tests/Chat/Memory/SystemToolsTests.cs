@@ -100,7 +100,7 @@ public class SystemToolsTests
         var recent = await followUp.ExecuteAsync("get_recent_operations", "{}");
         Assert.Contains("read_channel", recent.Text);
         Assert.Single(memory.Operations);
-        followUp.RecordResponseFailure(false);
+        followUp.RecordResponseFailure(new ChatReply("", []));
         Assert.Contains("model_unavailable", (await followUp.ExecuteAsync("get_operation_status", "{}")).Text);
         Assert.Equal(last.Text, (await followUp.ExecuteAsync("get_operation_status", """{"id":1}""")).Text);
         Assert.Contains("operation_not_found", (await followUp.ExecuteAsync("get_operation_status", """{"id":100}""")).Text);

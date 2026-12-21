@@ -20,6 +20,7 @@ internal sealed class ReportJob(int? messageLimit = null) : IDisposable
     internal CancellationToken Token => _stop.Token;
     internal bool Started { get; private set; }
     internal bool ProcessingFailed { get; set; }
+    internal ChatGptClient.ChatReply? DigestFailure { get; private set; }
     internal bool AccessDenied { get; set; }
     internal bool NoMessages => Started && Channels > 0 && Total.Count == 0;
     internal bool Cancelled { get; private set; }
@@ -99,6 +100,11 @@ internal sealed class ReportJob(int? messageLimit = null) : IDisposable
 
             Interlocked.Increment(ref _done);
             return text;
+        }
+        catch (DigestRequestException ex)
+        {
+            DigestFailure = ex.Reply;
+            throw;
         }
         finally
         {

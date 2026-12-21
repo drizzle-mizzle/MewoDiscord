@@ -172,7 +172,7 @@ public static partial class ChatGptClient
         Для обращения к участнику используй @имя с его именем из квадратных скобок.
         """;
 
-    private static readonly HttpClient _http = new()
+    private static readonly HttpClient _http = new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10) })
     {
         Timeout = TimeSpan.FromSeconds(RequestTimeoutSeconds)
     };
@@ -181,7 +181,20 @@ public static partial class ChatGptClient
 
     public record GeneratedImage(byte[] Content, string MimeType, string? RevisedPrompt);
 
-    public record ChatReply(string Text, IReadOnlyList<GeneratedImage> Images, bool Unauthorized = false);
+    public record ChatReply(string Text, IReadOnlyList<GeneratedImage> Images, bool Unauthorized = false)
+    {
+        internal ProxyFailure? Failure { get; init; }
+    }
+
+    internal sealed record ProxyFailure(string Code, string Reason)
+    {
+        internal static ProxyFailure FromException(Exception ex) => ex switch
+        {
+            OperationCanceledException or TimeoutException => new("proxy_timeout", "истекло время ожидания прокси"),
+            HttpRequestException http => new("proxy_connection", $"ошибка связи с прокси ({http.HttpRequestError})"),
+            _ => new("proxy_error", $"ошибка запроса к прокси ({ex.GetType().Name})")
+        };
+    }
 
     private static readonly ChatReply _emptyReply = new(string.Empty, []);
 
@@ -252,7 +265,7 @@ public static partial class ChatGptClient
 
             if (responses.Unauthorized)
             {
-                return _emptyReply with { Unauthorized = true };
+                return responses.FailedReply;
             }
 
             if (responses.Body != null)
@@ -286,7 +299,7 @@ public static partial class ChatGptClient
 
             if (response.Body == null)
             {
-                return response.Unauthorized ? _emptyReply with { Unauthorized = true } : _emptyReply;
+                return response.FailedReply;
             }
 
             reply = ParseChatResponse(response.Body);
@@ -314,11 +327,15 @@ public static partial class ChatGptClient
         IReadOnlyList<InputFile>? files = null,
         string? systemPrompt = null,
         bool logExchange = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        (await InstantReplyAsync(prompt, maxTokens, files, systemPrompt, logExchange, cancellationToken)).Text.Trim();
+
+    internal static async Task<ChatReply> InstantReplyAsync(string prompt, int maxTokens, IReadOnlyList<InputFile>? files,
+        string? systemPrompt, bool logExchange, CancellationToken cancellationToken)
     {
         if (!IsReady() || string.IsNullOrWhiteSpace(prompt))
         {
-            return string.Empty;
+            return _emptyReply;
         }
 
         var model = AppConfig.ChatGptSettings.InstantModel;
@@ -334,7 +351,7 @@ public static partial class ChatGptClient
 
         if (response.Body == null)
         {
-            return string.Empty;
+            return response.FailedReply;
         }
 
         var reply = ParseChatResponse(response.Body);
@@ -343,7 +360,7 @@ public static partial class ChatGptClient
             LogReply(reply);
         }
 
-        return reply.Text.Trim();
+        return reply;
     }
 
     internal enum RequestMode
@@ -392,7 +409,10 @@ public static partial class ChatGptClient
         return true;
     }
 
-    internal record ProxyResponse(string? Body, bool Unauthorized = false, bool Unsupported = false);
+    internal record ProxyResponse(string? Body, bool Unauthorized = false, bool Unsupported = false, ProxyFailure? Failure = null)
+    {
+        internal ChatReply FailedReply => _emptyReply with { Unauthorized = Unauthorized, Failure = Failure };
+    }
 
     private static async Task<ProxyResponse> PostJsonAsync(string path, string json, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
@@ -424,7 +444,8 @@ public static partial class ChatGptClient
                     return new ProxyResponse(null, Unauthorized: true);
                 }
 
-                return new ProxyResponse(null, Unsupported: status is 400 or 422);
+                return new ProxyResponse(null, Unsupported: status is 400 or 422,
+                    Failure: new ProxyFailure($"proxy_http_{status}", $"прокси вернул HTTP {status}"));
             }
 
             return new ProxyResponse(responseBody);
@@ -435,8 +456,9 @@ public static partial class ChatGptClient
         }
         catch (Exception ex)
         {
-            BotLogger.Error("ChatGPT-прокси недоступен: {ErrorType}", ex.GetType().Name);
-            return new ProxyResponse(null);
+            var failure = ProxyFailure.FromException(ex);
+            BotLogger.Error("ChatGPT, {Path} — {Reason}", path, failure.Reason);
+            return new ProxyResponse(null, Failure: failure);
         }
     }
 

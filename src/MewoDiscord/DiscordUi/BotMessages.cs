@@ -288,6 +288,10 @@ public static class BotMessages
     public static string ChatGptRequestFailed() =>
         Format(nameof(ChatGptRequestFailed));
 
+    public static string ChatGptConnectionFailed() => Format(nameof(ChatGptConnectionFailed));
+
+    public static string ChatGptTimeout() => Format(nameof(ChatGptTimeout));
+
     public static string ChatGptImageTooBig(string size) =>
         Format(nameof(ChatGptImageTooBig), ("{size}", size));
 

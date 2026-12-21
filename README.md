@@ -138,8 +138,10 @@ Requested pages go to the AI provider for this turn. Selected media previews and
 source references stay in the session history.
 
 Ask for a recap with “Что обсуждали за последний час?”, “Сделай сводку с начала декабря”
-or “О чём говорили вчера с 10:00 до 12:00?”. Mewo uses the time of your message and
-the configured time zone. Ask “Кто больше всего писал за месяц?” for message counts,
+or “Суммаризируй чат в этом канале за сентябрь–декабрь”. Month ranges include both
+months and stop at the time of your request in the configured time zone. If Mewo
+asks for confirmation, you can confirm the local recap in the next turn within
+10 minutes. Ask “Кто больше всего писал за месяц?” for message counts,
 unique authors, file counts and the most active authors. Mewo counts these directly.
 
 Under `[CHATGPT_SETTINGS]`, `ChannelHistoryLimit` controls detailed lookups (default 160,

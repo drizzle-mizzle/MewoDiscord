@@ -183,12 +183,16 @@ public static partial class ChatGptSessionHandler
             history ??= guild == null ? null : await ChannelHistory.CreateAsync(message, guild, rest, entry);
 
             history?.BindImageFollowUp(entry.Runtime.History, entry.LastMessageId, quoted == null && message.Attachments.Count == 0);
+            if (quoted == null && message.Attachments.Count == 0)
+            {
+                history?.BindReportFollowUp(entry.Runtime.History.LastOrDefault(), entry.LastMessageId);
+            }
 
             if (history == null && ChannelReports.IsDirectSummary(message.Content))
             {
                 var reason = AppConfig.ChatGptSettings.ChannelHistoryLimit == 0
                     ? BotMessages.ReportDisabled() : BotMessages.ReportHistoryUnavailable();
-                entry.Runtime.Memory.Record(message.Timestamp, "summarize_channels", "error",
+                entry.Runtime.Memory.Record(message.Timestamp, message.Content.Contains("<#") ? "summarize_channels" : "summarize_period", "error",
                     AppConfig.ChatGptSettings.ChannelHistoryLimit == 0 ? "history_disabled" : "history_unavailable");
                 await ReportNoticeAsync(message.Channel, message.Id, entry, $"[{DiscordMentions.DisplayNameOf(message.Author)}] {text}", reason);
                 return;
@@ -216,7 +220,7 @@ public static partial class ChatGptSessionHandler
             }
 
             // Часы в сводке канала не относятся к предыдущему видео.
-            var videoQuery = history?.CanReadPeriod == true && text.Contains("сводк", StringComparison.OrdinalIgnoreCase) ? "" : text;
+            var videoQuery = history?.CanReadPeriod == true && ChannelReports.WantsSummary(text) ? "" : text;
             await videos.PrepareAsync(videoQuery, files, budget);
 
             if (text.Length == 0 && files.Count == 0 && current.Posts.Count == 0 && videos.Summary.Length == 0)
@@ -331,6 +335,19 @@ public static partial class ChatGptSessionHandler
             ReportNoticeAsync(channel, referenceMessageId, entry, ChatGptClient.PrepareUserTurn(request.Text, null,
                 new(AuthorName: request.Context.AuthorName)).Text, reason);
 
+        string FailureText(ChatGptClient.ChatReply failed, string stage)
+        {
+            var reason = failed.Unauthorized ? "нет авторизации" : failed.Failure?.Reason ?? "пустой ответ";
+            BotLogger.ReportFailure(FailureKind.Chat, "ChatGPT не ответил на сообщение {Id} ({Stage}, {Reason})",
+                referenceMessageId, stage, reason);
+            return failed.Unauthorized ? BotMessages.ChatGptNotAuthorized() : failed.Failure?.Code switch
+            {
+                "proxy_connection" => BotMessages.ChatGptConnectionFailed(),
+                "proxy_timeout" => BotMessages.ChatGptTimeout(),
+                _ => job.Started ? BotMessages.ReportDigestFailed() : BotMessages.ChatGptRequestFailed()
+            };
+        }
+
         if (reports is { Explicit: true, Ready: false })
         {
             tools.RecordNotice("members_unavailable", true);
@@ -375,7 +392,8 @@ public static partial class ChatGptSessionHandler
         {
             return await NoticeAsync(job.AccessDenied ? BotMessages.ChatGptChannelRestricted()
                 : job.ProcessingFailed ? BotMessages.ReportProcessingFailed()
-                : job.Read == 0 ? BotMessages.ReportReadFailed() : BotMessages.ReportDigestFailed());
+                : job.Read == 0 ? BotMessages.ReportReadFailed()
+                : job.DigestFailure is { } failure ? FailureText(failure, "промежуточная сводка") : BotMessages.ReportDigestFailed());
         }
 
         if (tools.EmptyReport)
@@ -391,16 +409,12 @@ public static partial class ChatGptSessionHandler
         var visible = VisibleText(reply.Text);
         if (visible.Length == 0 && reply.Images.Count == 0)
         {
-            tools.RecordResponseFailure(reply.Unauthorized);
-            BotLogger.ReportFailure(FailureKind.Chat, "ChatGPT не ответил на сообщение {Id} ({Reason})",
-                referenceMessageId, reply.Unauthorized ? "нет авторизации" : "нет результата");
-            var error = reply.Unauthorized
-                ? BotMessages.ChatGptNotAuthorized()
-                : BotMessages.ChatGptRequestFailed();
+            tools.RecordResponseFailure(reply);
+            var error = FailureText(reply, job.Started ? "итоговая сводка" : "ответ");
 
             if (job.Started)
             {
-                return await NoticeAsync(reply.Unauthorized ? error : BotMessages.ReportDigestFailed());
+                return await NoticeAsync(error);
             }
 
             ChatGptSessionStore.SaveMemory(entry);

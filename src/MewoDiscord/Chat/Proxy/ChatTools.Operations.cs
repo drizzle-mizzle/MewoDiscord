@@ -30,8 +30,8 @@ internal sealed partial class ChatTools
         }
     }
 
-    internal void RecordResponseFailure(bool unauthorized) =>
-        _memory.Record(_time, "chat_response", "error", unauthorized ? "unauthorized" : "model_unavailable", !unauthorized);
+    internal void RecordResponseFailure(ChatReply reply) =>
+        _memory.Record(_time, "chat_response", "error", reply.Unauthorized ? "unauthorized" : reply.Failure?.Code ?? "model_unavailable", !reply.Unauthorized);
 
     private void TrackOperation(string name, ChatTurn result, bool truncated)
     {
@@ -42,9 +42,18 @@ internal sealed partial class ChatTools
 
         if (Job.Started)
         {
-            var code = Job.Cancelled ? "cancelled" : Job.Token.IsCancellationRequested ? "timeout" :
-                Job.Channels == 0 ? Job.AccessDenied ? "access_denied" : Job.ProcessingFailed ? "processing_failed" : Job.Read == 0 ? "read_failed" : "digest_failed" :
-                Job.Total.Partial || _reports?.Skipped > 0 ? "partial_coverage" : Job.NoMessages ? "empty" : "ok";
+            var code = Job switch
+            {
+                { Cancelled: true } => "cancelled",
+                { Token.IsCancellationRequested: true } => "timeout",
+                { Channels: 0, AccessDenied: true } => "access_denied",
+                { Channels: 0, ProcessingFailed: true } => "processing_failed",
+                { Channels: 0, Read: 0 } => "read_failed",
+                { Channels: 0, DigestFailure.Unauthorized: true } => "unauthorized",
+                { Channels: 0 } => Job.DigestFailure?.Failure?.Code ?? "digest_failed",
+                _ when Job.Total.Partial || _reports?.Skipped > 0 => "partial_coverage",
+                _ => Job.NoMessages ? "empty" : "ok"
+            };
             var status = code switch
             {
                 "ok" or "empty" => "success",
@@ -52,7 +61,7 @@ internal sealed partial class ChatTools
                 _ => "error"
             };
             var local = _reports?.Ran != true && Directory?.Exposed.Count is null or 0;
-            _memory.Record(_time, name, status, code, code is "timeout" or "read_failed" or "digest_failed",
+            _memory.Record(_time, name, status, code, code is "timeout" or "read_failed" or "digest_failed" || code.StartsWith("proxy_", StringComparison.Ordinal),
                 local ? Job.Read : null, local && Job.Channels > 0 ? Job.Channels : null,
                 Job.AccessDenied ? null : Job.Read > 0);
             return;
@@ -124,7 +133,8 @@ internal sealed partial class ChatTools
         }
 
         var trace = new TurnTrace(_time, kind, [.. sources.Distinct().Take(SessionMemory.MaxSources)], channels, brief,
-            ImageSearch: history?.SearchProgress, Tiles: history?.Tiles.Count > 0 ? [.. history.Tiles] : null);
+            ImageSearch: history?.SearchProgress, Tiles: history?.Tiles.Count > 0 ? [.. history.Tiles] : null,
+            PendingReport: !Job.Started && kind == "conversation" ? history?.PendingSummary : null);
         return turn with { Trace = trace };
     }
 
