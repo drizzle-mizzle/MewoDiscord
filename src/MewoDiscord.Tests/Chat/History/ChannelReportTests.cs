@@ -106,6 +106,46 @@ public class ChannelReportTests
         Assert.DoesNotContain("data-2", tools.IncludeResults(new("user", "question", [])).Text);
     }
 
+    [Theory]
+    [InlineData("read_channel", "1234567890123456789")]
+    [InlineData("read_channel", "<#1234567890123456789>")]
+    [InlineData("summarize_channels", "1234567890123456789")]
+    [InlineData("summarize_channels", "<#1234567890123456789>")]
+    public async Task МесячнаяСводкаИзКонсолиПоУпоминаниюКанала(string tool, string argument)
+    {
+        const ulong source = 1234567890123456789;
+        const string query = "<@2> ну-ка сделай сводку канала <#1234567890123456789> за месяц";
+        var audience = ChannelAudience.Create(4, 1, 2, false, [(1, false), (2, true), (3, true), (4, true)],
+            _ => new ChannelPermissions(viewChannel: true, readMessageHistory: true));
+        Assert.NotNull(audience);
+        var reports = new ChannelReports(() => [new(7, "консоль"), new(source, "😺чятик")],
+            id => id == source && audience.CanRead(reader => new ChannelPermissions(viewChannel: true, readMessageHistory: reader != 4)),
+            (id, _) => History(id, 1, query: query, posted: _now.AddDays(-5)),
+            (text, _) => Task.FromResult(text.Contains($"data-{source}") ? "digest" : "missing"), query);
+
+        Assert.True(reports.Explicit);
+        Assert.False(reports.SummaryBlocked);
+        var tools = Tools(reports, query);
+        Assert.Contains("2026-11-21 12:00:00", tools.Hint);
+        Assert.DoesNotContain("read_period", tools.Available());
+        var args = tool == "read_channel" ? $$"""{"channel":"{{argument}}"}""" : $$"""{"ids":["{{argument}}"]}""";
+        var result = await tools.ExecuteAsync(tool, args);
+        Assert.Contains(tool == "read_channel" ? $"data-{source}" : "digest", result.Text);
+    }
+
+    [Fact]
+    public async Task УпоминаниеНеПозволяетОбойтиЗапретИлиПодменитьКанал()
+    {
+        var reports = new ChannelReports(() => Channels(3), id => id != 2, NeverOpen, NeverSummarize,
+            "сделай сводку канала <#2> за месяц");
+        Assert.True(reports.SummaryBlocked);
+        Assert.Contains("unavailable", await reports.ReadAsync("<#2>", 4096));
+        Assert.Contains("unavailable", await reports.ReadAsync("<#1>", 4096));
+        Assert.Contains("unavailable", await reports.SummarizeAsync(["<#1>"], 4096));
+        Assert.Contains("unavailable", await reports.SummarizeAsync(["<#1> <#2>"], 4096));
+        Assert.False(reports.Ran);
+    }
+
     [Fact]
     public async Task СводкиИзолированыДваРаботникаПустыеКаналыПропускаются()
     {
@@ -196,22 +236,22 @@ public class ChannelReportTests
         Assert.Equal(30 - ChannelReports.MaxChannels, reports.Skipped);
     }
 
-    private static ChatTools Tools(ChannelReports reports) => new(null,
+    private static ChatTools Tools(ChannelReports reports, string query = Query) => new(null,
         new ChannelHistory(1, 2, 1, SnowflakeUtils.ToSnowflake(_now), 160, (_, _) => throw new InvalidOperationException(),
-            _ => throw new InvalidOperationException(), clock: new(_now, TimeZoneInfo.Utc), query: Query)
+            _ => throw new InvalidOperationException(), clock: new(_now, TimeZoneInfo.Utc), query: query)
         { Reports = reports });
 
     private static ReportChannel[] Channels(int count) =>
         [.. Enumerable.Range(1, count).Select(i => new ReportChannel((ulong)i, $"channel-{i}"))];
 
-    private static ChannelHistory History(ulong channel, int count, int limit = 160)
+    private static ChannelHistory History(ulong channel, int count, int limit = 160, string query = Query, DateTimeOffset? posted = null)
     {
-        var id = SnowflakeUtils.ToSnowflake(new DateTimeOffset(2026, 7, 5, 12, 0, 0, TimeSpan.Zero));
+        var id = SnowflakeUtils.ToSnowflake(posted ?? new DateTimeOffset(2026, 7, 5, 12, 0, 0, TimeSpan.Zero));
         var entries = Enumerable.Range(1, count).Select(i => new ChannelMessage(id + (ulong)i, 5, "Alex",
             $"data-{channel}", new ChatMedia(id + (ulong)i, [], null, false))).ToArray();
         return new ChannelHistory(1, channel, 1, SnowflakeUtils.ToSnowflake(_now), limit,
             (before, size) => Task.FromResult<IReadOnlyList<ChannelMessage>>([.. entries.Where(m => m.Id < before).Reverse().Take(size)]),
-            _ => throw new InvalidOperationException(), clock: new(_now, TimeZoneInfo.Utc), query: Query);
+            _ => throw new InvalidOperationException(), clock: new(_now, TimeZoneInfo.Utc), query: query);
     }
 
     private static ChannelHistory NeverOpen(ulong id, CancellationToken token) => throw new InvalidOperationException();

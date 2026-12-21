@@ -234,6 +234,8 @@ public static class BotMessages
 
     public static string ChatGptMembersUnavailable() => Format(nameof(ChatGptMembersUnavailable));
 
+    public static string ChatGptChannelRestricted() => Format(nameof(ChatGptChannelRestricted));
+
     public static string ChatGptNoChannels() => Format(nameof(ChatGptNoChannels));
 
     public static string ChatGptReportLimits(string count) =>

@@ -49,10 +49,32 @@ public class ChannelAudienceTests
         Assert.True(audience.CanRead(Source(1, 2, 3, 4, 5)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ДваСтороннихБотаВКонсолиНеБлокируютСводку(bool publicOnly)
+    {
+        var audience = ChannelAudience.Create(4, 1, 2, publicOnly, [(1, false), (2, true), (3, true), (4, true)],
+            id => id is 1 or 2 ? _read : throw new InvalidOperationException());
+
+        Assert.NotNull(audience);
+        Assert.True(audience.CanRead(Source(1, 2, 3)));
+        Assert.True(audience.CanRead(id => id is 1 or 2 ? _read : throw new InvalidOperationException()));
+        Assert.False(audience.CanRead(Source(1, 3, 4)));
+        Assert.False(audience.CanRead(Source(2, 3, 4)));
+    }
+
+    [Fact]
+    public void СторонниеБотыУчитываютсяПриПроверкеПолнотыКэша()
+    {
+        Assert.Null(ChannelAudience.Create(4, 1, 2, false, [(1, false), (2, true), (3, true)], _ => _read));
+        Assert.Null(ChannelAudience.Create(4, 1, 2, false, [(1, false), (2, true), (3, true), (3, true)], _ => _read));
+    }
+
     [Fact]
     public void ПользовательБезДоступаКИсторииУвидитНовыйОтвет()
     {
-        var audience = ChannelAudience.Create(3, 1, 2, false, [(1UL, _read), (2UL, _read), (3UL, _live)]);
+        var audience = ChannelAudience.Create(3, 1, 2, false, [(1, false), (2, true), (3, false)], id => id == 3 ? _live : _read);
         Assert.NotNull(audience);
         Assert.False(audience.CanRead(Source(1, 2)));
     }
@@ -60,12 +82,12 @@ public class ChannelAudienceTests
     [Fact]
     public void НеполныеДанныеОЧитателяхЗакрываютДоступ()
     {
-        Assert.Null(ChannelAudience.Create(3, 1, 2, false, [(1UL, _read), (2UL, _read)]));
-        Assert.Null(ChannelAudience.Create(3, 1, 2, false, [(1UL, _read), (2UL, _read), (2UL, _read)]));
-        Assert.Null(ChannelAudience.Create(3, 1, 2, false, [(1UL, _read), (2UL, _read), (3UL, null)]));
-        Assert.Null(ChannelAudience.Create(2, 1, 2, false, [(1UL, _read), (2UL, _hidden)]));
-        Assert.Null(ChannelAudience.Create(2, 1, 2, true, [(1UL, _live), (2UL, _read)]));
-        Assert.Null(ChannelAudience.Create(2, 1, 2, false, [(1UL, _read), (3UL, _read)]));
+        Assert.Null(ChannelAudience.Create(3, 1, 2, false, [(1, false), (2, true)], _ => _read));
+        Assert.Null(ChannelAudience.Create(3, 1, 2, false, [(1, false), (2, true), (2, true)], _ => _read));
+        Assert.Null(ChannelAudience.Create(3, 1, 2, false, [(1, false), (2, true), (3, false)], id => id == 3 ? null : _read));
+        Assert.Null(ChannelAudience.Create(2, 1, 2, false, [(1, false), (2, true)], Source(1)));
+        Assert.Null(ChannelAudience.Create(2, 1, 2, true, [(1, false), (2, true)], id => id == 1 ? _live : _read));
+        Assert.Null(ChannelAudience.Create(2, 1, 2, false, [(1, false), (3, false)], _ => _read));
     }
 
     [Fact]
@@ -78,7 +100,7 @@ public class ChannelAudienceTests
     }
 
     private static ChannelAudience Audience(ulong[] members, bool all = false) =>
-        ChannelAudience.Create(5, 1, 2, all, Enumerable.Range(1, 5).Select(id => ((ulong)id, Source(members)((ulong)id))))!;
+        ChannelAudience.Create(5, 1, 2, all, Enumerable.Range(1, 5).Select(id => ((ulong)id, id == 2)), Source(members))!;
 
     private static Func<ulong, ChannelPermissions?> Source(params ulong[] ids) => id => ids.Contains(id) ? _read : _hidden;
 }

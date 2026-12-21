@@ -122,11 +122,12 @@ cross-channel reads are unavailable. Single-channel chat still works.
 - `Сделай сводку за июль во всех каналах` combines independent channel summaries.
 - `О чём вчера говорили в #general?` reads one channel. Mention channels to limit the scope.
 
-Every member who can see the reply must be able to view the source and read its history.
-Mewo checks effective permissions, including roles and individual overrides. Asking for
-public channels explicitly requires access for every server member. Sources are text
-and announcement channels on the same server. Age-restricted sources require an
-age-restricted destination.
+Mewo and every person who can see the reply must be able to view the source and read
+its history. Explicitly asking for public channels extends this check to everyone on
+the server. Both checks ignore other bots, even though they may see the posted summary.
+Mewo checks effective permissions, including roles and individual overrides. Sources
+are text and announcement channels on the same server. Age-restricted sources require
+an age-restricted destination.
 
 Mewo processes up to 20 channels per report, two at a time, with a 90-second deadline.
 Each channel gets its own message limit and a 32 KiB text budget. For each nonempty

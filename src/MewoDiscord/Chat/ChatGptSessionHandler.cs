@@ -267,6 +267,12 @@ public static partial class ChatGptSessionHandler
             return null;
         }
 
+        if (reports?.SummaryBlocked == true)
+        {
+            await ReplyAsync(channel, referenceMessageId, BotEmbeds.Warning(BotMessages.ChatGptChannelRestricted()));
+            return null;
+        }
+
         var reply = reports?.PreviewOnly == true
             ? new ChatGptClient.ChatReply(PreviewChannels(reports), [])
             : await ChatGptClient.RequestAsync(entry.Runtime, turn, request.Context.BotName, tools);

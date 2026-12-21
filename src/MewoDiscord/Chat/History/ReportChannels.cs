@@ -44,9 +44,8 @@ internal sealed class ReportChannels(SocketGuild guild, IGuildUser viewer, ulong
             return null;
         }
 
-        var users = guild.Users;
         return ChannelAudience.Create(guild.MemberCount, viewer.Id, guild.CurrentUser.Id, publicOnly,
-            users.Select(member => (member.Id, ChatGptSessionVisibility.ResolveAccess(guild, member, destinationId)?.Permissions)));
+            guild.Users.Select(member => (member.Id, member.IsBot)), id => Permissions(id, destinationId));
     }
 
     private bool Allowed(SocketTextChannel source, ChannelAudience audience)
@@ -58,8 +57,11 @@ internal sealed class ReportChannels(SocketGuild guild, IGuildUser viewer, ulong
             return false;
         }
 
-        return audience.CanRead(id => guild.GetUser(id) is { } user
-            ? ChatGptSessionVisibility.ResolveAccess(guild, user, source.Id)?.Permissions
-            : null);
+        return audience.CanRead(id => Permissions(id, source.Id));
     }
+
+    private ChannelPermissions? Permissions(ulong memberId, ulong channelId) =>
+        guild.GetUser(memberId) is { } user
+            ? ChatGptSessionVisibility.ResolveAccess(guild, user, channelId)?.Permissions
+            : null;
 }

@@ -10,7 +10,7 @@ internal sealed class ChannelAudience
 
     internal static ChannelAudience? Create(
         int expectedMembers, ulong caller, ulong bot, bool publicOnly,
-        IEnumerable<(ulong Id, ChannelPermissions? Permissions)> members)
+        IEnumerable<(ulong Id, bool IsBot)> members, Func<ulong, ChannelPermissions?> destination)
     {
         if (expectedMembers <= 0)
         {
@@ -19,20 +19,31 @@ internal sealed class ChannelAudience
 
         HashSet<ulong> seen = [];
         HashSet<ulong> readers = [];
-        foreach (var (id, permissions) in members)
+        foreach (var (id, isBot) in members)
         {
-            if (permissions == null || !seen.Add(id))
+            if (!seen.Add(id))
+            {
+                return null;
+            }
+
+            // Для проверки полноты кэша нужны и сторонние боты.
+            if (isBot && id != bot)
+            {
+                continue;
+            }
+
+            if (destination(id) is not { } permissions)
             {
                 return null;
             }
 
             // Новое сообщение увидят и участники без права читать прошлую переписку.
-            if (publicOnly || permissions.Value.ViewChannel)
+            if (publicOnly || permissions.ViewChannel)
             {
                 readers.Add(id);
             }
 
-            if ((id == caller || id == bot) && (!permissions.Value.ViewChannel || !permissions.Value.ReadMessageHistory))
+            if ((id == caller || id == bot) && (!permissions.ViewChannel || !permissions.ReadMessageHistory))
             {
                 return null;
             }

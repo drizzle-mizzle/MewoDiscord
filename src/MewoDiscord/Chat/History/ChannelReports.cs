@@ -32,6 +32,9 @@ internal sealed partial class ChannelReports(
 
     internal bool PreviewOnly { get; } = PreviewRegex().IsMatch(query);
 
+    internal bool SummaryBlocked => _requested.Count == 1 && query.Contains("сводк", StringComparison.OrdinalIgnoreCase)
+        && !allowed(_requested.Single());
+
     internal bool CanRead => !PreviewOnly && !Ran && _directReads < 3;
 
     internal bool Ran { get; private set; }
@@ -72,9 +75,20 @@ internal sealed partial class ChannelReports(
             string.Join('\n', items.Select(item => $"[channel {item.Id}] #{item.Name.ReplaceLineEndings(" ")}"));
     }
 
+    private static bool TryParseChannelId(string value, out ulong id)
+    {
+        var text = value.AsSpan().Trim();
+        if (text is ['<', '#', .., '>'])
+        {
+            text = text[2..^1];
+        }
+
+        return ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out id) && id != 0;
+    }
+
     internal async Task<string> ReadAsync(string channelId, int byteLimit)
     {
-        if (!CanRead || !Ready || !ulong.TryParse(channelId, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
+        if (!CanRead || !Ready || !TryParseChannelId(channelId, out var id) ||
             !Snapshot.Any(channel => channel.Id == id) || !allowed(id))
         {
             return "[channel unavailable]";
@@ -105,8 +119,19 @@ internal sealed partial class ChannelReports(
             return "[report unavailable]";
         }
 
-        var selected = Snapshot.Where(item => ids.Length == 0 || ids.Contains(item.Id.ToString(CultureInfo.InvariantCulture))).ToArray();
-        if (ids.Length > 0 && selected.Length != ids.Distinct().Count())
+        HashSet<ulong> filter = [];
+        foreach (var value in ids)
+        {
+            if (!TryParseChannelId(value, out var id))
+            {
+                return "[channel selection unavailable]";
+            }
+
+            filter.Add(id);
+        }
+
+        var selected = Snapshot.Where(item => filter.Count == 0 || filter.Contains(item.Id)).ToArray();
+        if (filter.Count > 0 && selected.Length != filter.Count)
         {
             return "[channel selection unavailable]";
         }
