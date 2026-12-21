@@ -21,19 +21,24 @@ internal sealed record ChannelMessage(ulong Id, ulong AuthorId, string Author, s
 
     internal string Describe(bool full, ChannelClock? clock = null, int previewBytes = 240)
     {
-        var author = Author.ReplaceLineEndings(" ");
+        var author = string.IsNullOrWhiteSpace(Author) ? $"user {AuthorId}" : Author.ReplaceLineEndings(" ");
         var reply = ReplyTo == null ? "" : $" [replies to {ReplyTo}]";
         var files = Media.Files.Take(10).Select((item, index) =>
         {
+            if (string.IsNullOrWhiteSpace(item?.Name))
+            {
+                return $"{index + 1}=file";
+            }
+
             var kind = item.Video ? "video" : IsImage(item) ? "image" : "file";
             var name = full ? " " + ChatInputBudget.LimitText(item.Name.ReplaceLineEndings(" "), 96) : "";
             return $"{index + 1}={kind}{name}";
         });
         var manifest = Media.Files.Count == 0 ? "" : $" [files: {string.Join(", ", files)}]";
-        var text = ChatInputBudget.LimitText(Text, full ? 8192 : previewBytes);
+        var text = ChatInputBudget.LimitText(Text ?? "", full ? 8192 : previewBytes);
         var time = SnowflakeUtils.FromSnowflake(Id);
         return $"[message {Id}] [{clock?.Format(time) ?? time.UtcDateTime.ToString("u")}] [{author}] [user {AuthorId}]{(Self ? " [self]" : "")}{reply}{manifest} " +
-            text.ReplaceLineEndings(" ") + (Truncated || text.Length < Text.Length ? "…" : "");
+            text.ReplaceLineEndings(" ") + (Truncated || text.Length < (Text?.Length ?? 0) ? "…" : "");
     }
 
     internal static bool IsImage(ChatMediaFile file) => !file.Video &&

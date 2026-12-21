@@ -31,7 +31,24 @@ internal sealed partial class ChannelHistory
         await foreach (var item in StreamPeriodAsync(job, result, allowed, job.Token))
         {
             var time = SnowflakeUtils.FromSnowflake(item.Id);
-            var row = statistics ? "" : item.Describe(true, clock);
+            string row;
+            try
+            {
+                row = statistics ? "" : item.Describe(true, clock);
+            }
+            catch (Exception ex) when (ex is NullReferenceException or ArgumentException or FormatException)
+            {
+                result.Partial = true;
+                BotLogger.Warning("Чат: пропущено сообщение {MessageId} при подготовке сводки ({ErrorType}, {Method})",
+                    item.Id, ex.GetType().Name, ex.TargetSite?.Name ?? "?");
+                if (!job.Take(time))
+                {
+                    break;
+                }
+
+                continue;
+            }
+
             var length = Encoding.UTF8.GetByteCount(row) + 1;
             var gap = size >= ReportReducer.BatchBytes * 4 / 5 && previous - time >= TimeSpan.FromHours(2);
             if (!statistics && (rows.Count == 500 || size + length > ReportReducer.BatchBytes || gap))

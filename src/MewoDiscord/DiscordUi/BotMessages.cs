@@ -251,6 +251,8 @@ public static class BotMessages
 
     public static string ReportReadFailed() => Format(nameof(ReportReadFailed));
 
+    public static string ReportProcessingFailed() => Format(nameof(ReportProcessingFailed));
+
     public static string ReportDigestFailed() => Format(nameof(ReportDigestFailed));
 
     public static string ReportEmpty() => Format(nameof(ReportEmpty));

@@ -252,9 +252,15 @@ internal sealed partial class ChannelReports(
             {
                 job.AccessDenied = true;
             }
+            else if (ex is NullReferenceException)
+            {
+                job.ProcessingFailed = true;
+            }
 
-            BotLogger.Warning("Чат: ошибка сводки канала {ChannelId} после чтения {Read} сообщений за запрос ({ErrorType})",
-                id, job.Read, ex.GetType().Name);
+            var frame = new System.Diagnostics.StackTrace(ex, true).GetFrame(0);
+            var method = frame?.GetMethod();
+            BotLogger.Warning("Чат: ошибка сводки канала {ChannelId} после чтения {Read} сообщений за запрос ({ErrorType}, {Type}.{Method}, строка {Line})",
+                id, job.Read, ex.GetType().Name, method?.DeclaringType?.Name ?? "?", method?.Name ?? "?", frame?.GetFileLineNumber() ?? 0);
             return null;
         }
     }

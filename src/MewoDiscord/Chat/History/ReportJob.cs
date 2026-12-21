@@ -19,6 +19,7 @@ internal sealed class ReportJob(int? messageLimit = null) : IDisposable
 
     internal CancellationToken Token => _stop.Token;
     internal bool Started { get; private set; }
+    internal bool ProcessingFailed { get; set; }
     internal bool AccessDenied { get; set; }
     internal bool NoMessages => Started && Channels > 0 && Total.Count == 0;
     internal bool Cancelled { get; private set; }
@@ -132,7 +133,7 @@ internal sealed class ReportResult
         Shortened |= message.Truncated;
         var id = message.AuthorId;
         var current = Authors.GetValueOrDefault(id);
-        Authors[id] = (current.Name ?? message.Author, current.Count + 1);
+        Authors[id] = (current.Name ?? message.Author ?? $"user {id}", current.Count + 1);
         Oldest = clock.Format(Discord.SnowflakeUtils.FromSnowflake(message.Id));
     }
 

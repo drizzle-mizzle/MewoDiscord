@@ -299,10 +299,49 @@ public class StreamingReportTests
         Assert.Contains("partial", text);
     }
 
+    [Fact]
+    public async Task НеполныеДанныеВосьмогоСообщенияНеОбрываютСводку()
+    {
+        using var job = new ReportJob();
+        var history = Source(12, transform: (index, item) => index switch
+        {
+            8 => item with { Author = null!, Media = new(item.Id, [new(1, "url", null!)], null, false) },
+            9 => item with { Media = null! },
+            _ => item
+        });
+        var result = await history.ReportAsync(job, 64000, false, NeverSummarize, () => true, true);
+        Assert.True(result.Partial);
+        Assert.Equal(11, result.Count);
+        Assert.Contains("row-8", result.Text);
+        Assert.Contains("1=file", result.Text);
+        Assert.Contains("row-12", result.Text);
+    }
+
+    [Fact]
+    public async Task ПриСбоеПослеЧтенияЖурналНеВозвращаетЛожныеНули()
+    {
+        var memory = new SessionMemory();
+        const string query = "Сделай сводку канала <#2> за месяц";
+        var reports = new ChannelReports(() => [new(2, "чат")], _ => true, (_, _) => Source(7, padding: 8100),
+            (_, _) => Task.FromResult(""), query);
+        using var job = new ReportJob();
+        var tools = new ChatTools(null, Source(0, query: query, reports: reports), job: job, memory: memory);
+        await tools.ExecuteAsync("summarize_channels", "{}");
+        Assert.Equal(7, job.Read);
+        var operation = Assert.Single(memory.Operations);
+        Assert.Equal("digest_failed", operation.Code);
+        Assert.True(operation.ReadAnyMessages);
+        Assert.Null(operation.Messages);
+        Assert.Null(operation.Channels);
+        var status = await new ChatTools(null, null, memory: memory).ExecuteAsync("get_operation_status", "{}");
+        Assert.Contains("\"readAnyMessages\":true", status.Text);
+        Assert.DoesNotContain("\"messages\":0", status.Text);
+    }
+
     private static Task<string> NeverSummarize(string _, CancellationToken token) => throw new InvalidOperationException();
 
     private static ChannelHistory Source(int total, ulong channelId = 2, Action? onPage = null, string query = Query,
-        ChannelReports? reports = null, int padding = 0)
+        ChannelReports? reports = null, int padding = 0, Func<int, ChannelMessage, ChannelMessage>? transform = null)
     {
         var prefix = new string('a', padding);
         var offset = 0;
@@ -324,7 +363,8 @@ public class StreamingReportTests
 
                 var author = 10UL + (ulong)(index % 3);
                 var media = new ChatMedia(id, index % 2 == 0 ? [new(id, "https://example.org/a.jpg", "a.jpg", "image/jpeg", 12)] : [], null, false);
-                items.Add(new(id, author, $"User{author}", $"{prefix}row-{index}", media));
+                var item = new ChannelMessage(id, author, $"User{author}", $"{prefix}row-{index}", media);
+                items.Add(transform?.Invoke(index, item) ?? item);
             }
 
             items.Reverse();

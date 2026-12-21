@@ -11,7 +11,7 @@ internal sealed record MemoryEvent(long Id, DateTimeOffset At, string Kind, stri
     ulong[] Channels, bool Pinned = false);
 
 internal sealed record Operation(long Id, DateTimeOffset At, string Tool, string Status, string Code,
-    bool Retryable, int? Messages = null, int? Channels = null);
+    bool Retryable, int? Messages = null, int? Channels = null, bool? ReadAnyMessages = null);
 
 internal sealed record MemoryState(long Sequence, MemoryEvent[] Events, Operation[] Operations);
 
@@ -29,9 +29,9 @@ internal sealed partial class SessionMemory
     internal IReadOnlyList<Operation> Operations => _operations;
 
     internal Operation Record(DateTimeOffset time, string tool, string status, string code, bool retryable = false,
-        int? messages = null, int? channels = null)
+        int? messages = null, int? channels = null, bool? readAnyMessages = null)
     {
-        var item = new Operation(++_sequence, time, tool, status, code, retryable, messages, channels);
+        var item = new Operation(++_sequence, time, tool, status, code, retryable, messages, channels, readAnyMessages);
         _operations.Add(item);
         if (_operations.Count > OperationLimit)
         {

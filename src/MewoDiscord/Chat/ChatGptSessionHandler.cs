@@ -322,6 +322,7 @@ public static partial class ChatGptSessionHandler
         if (job.Channels == 0 && (job.Started || job.AccessDenied))
         {
             return await NoticeAsync(job.AccessDenied ? BotMessages.ChatGptChannelRestricted()
+                : job.ProcessingFailed ? BotMessages.ReportProcessingFailed()
                 : job.Read == 0 ? BotMessages.ReportReadFailed() : BotMessages.ReportDigestFailed());
         }
 

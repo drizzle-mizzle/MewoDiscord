@@ -43,7 +43,7 @@ internal sealed partial class ChatTools
         if (Job.Started)
         {
             var code = Job.Cancelled ? "cancelled" : Job.Token.IsCancellationRequested ? "timeout" :
-                Job.Channels == 0 ? Job.AccessDenied ? "access_denied" : Job.Read == 0 ? "read_failed" : "digest_failed" :
+                Job.Channels == 0 ? Job.AccessDenied ? "access_denied" : Job.ProcessingFailed ? "processing_failed" : Job.Read == 0 ? "read_failed" : "digest_failed" :
                 Job.Total.Partial || _reports?.Skipped > 0 ? "partial_coverage" : Job.NoMessages ? "empty" : "ok";
             var status = code switch
             {
@@ -51,9 +51,10 @@ internal sealed partial class ChatTools
                 "partial_coverage" => "partial",
                 _ => "error"
             };
-            var local = Directory?.Exposed.Count is null or 0;
+            var local = _reports?.Ran != true && Directory?.Exposed.Count is null or 0;
             _memory.Record(_time, name, status, code, code is "timeout" or "read_failed" or "digest_failed",
-                local ? Job.Total.Count : null, local ? Job.Channels : null);
+                local ? Job.Read : null, local && Job.Channels > 0 ? Job.Channels : null,
+                Job.AccessDenied ? null : Job.Read > 0);
             return;
         }
 

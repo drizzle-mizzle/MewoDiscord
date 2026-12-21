@@ -50,7 +50,7 @@ internal sealed record ChatMedia(ulong MessageId, List<ChatMediaFile> Files, Pos
 
     internal static ChatMedia Read(IMessage message) =>
         Read(message.Id, message.Attachments.Select(item =>
-            new ChatMediaFile(item.Id, item.Url, item.Filename, item.ContentType, item.Size)),
+            new ChatMediaFile(item.Id, item.Url, item.Filename ?? "file", item.ContentType, item.Size)),
             message.Embeds, message.Components, message.Content);
 
     internal static ChatMedia Read(ulong id, IEnumerable<ChatMediaFile> attachments,

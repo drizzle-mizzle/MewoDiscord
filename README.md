@@ -138,7 +138,8 @@ the final reply in the session and discards the pages and intermediate summaries
 `ReportMessageLimit` sets the total message budget across all selected channels
 (default and maximum 20,000). Reports also stop at 100 input batches or 10 minutes.
 Long requests show progress with a cancel button for the requester. The reply
-includes the date range, counts and any gaps in coverage. If a limit cuts the
+includes the date range, counts and any gaps in coverage. If a message cannot be
+formatted, Mewo skips it and marks the report as partial. If a limit cuts the
 period short, request the earlier dates separately.
 
 ### Multi-channel reports
