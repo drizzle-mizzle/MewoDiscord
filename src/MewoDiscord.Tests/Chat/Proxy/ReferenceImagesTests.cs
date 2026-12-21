@@ -1,0 +1,138 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using MewoDiscord.Chat.Proxy;
+using static MewoDiscord.Chat.Proxy.ChatGptClient;
+
+namespace MewoDiscord.Tests.Chat.Proxy;
+
+[Trait("Category", "Offline")]
+public class ReferenceImagesTests
+{
+    private static readonly byte[] _photo = [0xff, 0xd8, 0xff, 7];
+    private static readonly byte[] _avatar = [137, 80, 78, 71, 13, 10, 26, 10];
+
+    [Fact]
+    public async Task МодельНаходитФотоБерётАватаркуИПолучаетОбаОбразцаДляПравки()
+    {
+        using var http = new HttpClient(new Handler(uri => new ByteArrayContent(uri.Host == "cdn.discordapp.com" ? _avatar : _photo)));
+        var references = new ReferenceImages(user => user == "self" ? "https://cdn.discordapp.com/avatar.png" : null,
+            (query, token) => FindWebPhotosAsync(query, token, (body, _) =>
+            {
+                Assert.Contains("web_search_call.results", body);
+                Assert.DoesNotContain("Yaniko", body);
+                return Task.FromResult(new ProxyResponse("""
+                    {"output":[{"type":"web_search_call","results":[{"type":"image_result",
+                    "image_url":"https://images.example/photo.jpg","source_website_url":"https://source.example/band"}]}]}
+                    """));
+            }), http);
+        var tools = new ChatTools(null, null, references: references);
+        var turn = new ChatTurn("user", "[Yaniko] Найди фото музыканта и замени его персонажем с моей аватарки", []);
+        var request = BuildResponsesRequestJson("m", 100, [], turn);
+        var step = 0;
+        var response = await PostWithInspectionAsync("/v1/responses", request, tools, json =>
+        {
+            using var doc = JsonDocument.Parse(json);
+            var input = doc.RootElement.GetProperty("input").GetRawText();
+            var images = doc.RootElement.GetProperty("input").EnumerateArray()
+                .Where(item => item.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+                .SelectMany(item => item.GetProperty("content").EnumerateArray())
+                .Where(item => item.GetProperty("type").GetString() == "input_image")
+                .Select(item => item.GetProperty("image_url").GetString()).ToArray();
+            Assert.Equal(step, images.Length);
+            Assert.Contains("image_generation", json);
+            if (step == 0)
+            {
+                Assert.Contains("search_web_images", json);
+                Assert.Contains("get_avatar", json);
+            }
+            else
+            {
+                Assert.Contains("https://source.example/band", input);
+                Assert.Equal(BuildDataUrl("image/jpeg", _photo), images[0]);
+                Assert.DoesNotContain("search_web_images", tools.Available());
+            }
+
+            if (step == 2)
+            {
+                Assert.Equal(BuildDataUrl("image/png", _avatar), images[1]);
+                Assert.DoesNotContain("get_avatar", tools.Available());
+                return Task.FromResult(new ProxyResponse("""{"output":[{"type":"image_generation_call","result":"AQID"}]}"""));
+            }
+
+            var name = step == 0 ? "search_web_images" : "get_avatar";
+            var arguments = step == 0 ? """{"query":"band photo"}""" : """{"user":"self"}""";
+            var body = JsonSerializer.Serialize(new { output = new[] { new { type = "function_call", call_id = $"call-{step++}", name, arguments } } });
+            return Task.FromResult(new ProxyResponse(body));
+        });
+
+        Assert.Equal(2, step);
+        Assert.Single(ParseResponsesResponse(response.Body!).Reply.Images);
+        Assert.Empty(tools.IncludeResults(turn).ImageDataUrls);
+        Assert.Equal(2, Assert.Single(tools.WithResults([turn])).ImageDataUrls.Count);
+    }
+
+    [Fact]
+    public async Task РезервныйПоискЧитаетКарточкуЦитатыИгнорируяСсылкуВТексте()
+    {
+        var calls = 0;
+        var urls = new List<string>();
+        var photos = await FindWebPhotosAsync("сцена", default, (_, _) =>
+            Task.FromResult(calls++ == 0 ? new ProxyResponse(null, Unsupported: true) : new ProxyResponse("""
+                {"output":[{"type":"message","content":[{"text":"https://untrusted.example/test.jpg",
+                "annotations":[{"type":"url_citation","url":"https://site.example/music"}]}]}]}
+                """)));
+        var photo = Assert.Single(photos);
+        Assert.True(photo.Page);
+        using var http = new HttpClient(new Handler(uri =>
+        {
+            urls.Add(uri.AbsoluteUri);
+            return uri.AbsolutePath == "/music"
+                ? new StringContent("<meta property='og:image' content='/cover.jpg'>", Encoding.UTF8, "text/html")
+                : new ByteArrayContent(_photo);
+        }));
+        var references = new ReferenceImages(_ => null, (_, _) => Task.FromResult(photos), http);
+        var result = await references.SearchAsync("сцена", new(), default);
+        Assert.Single(result.ImageDataUrls);
+        Assert.Equal(["https://site.example/music", "https://site.example/cover.jpg"], urls);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("192.168.10.5")]
+    [InlineData("10.0.0.2")]
+    [InlineData("169.254.169.254")]
+    [InlineData("100.64.10.5")]
+    [InlineData("172.31.0.1")]
+    [InlineData("::1")]
+    public void ЛокальныеАдресаНеИспользуютсяДляИсточников(string address)
+    {
+        Assert.False(ReferenceImages.IsPublic(IPAddress.Parse(address)));
+    }
+
+    [Fact]
+    public async Task НеПринимаетПроизвольныеАдресаВместоАватараИПроверяетРазмерДоПередачи()
+    {
+        var calls = 0;
+        using var http = new HttpClient(new Handler(_ =>
+        {
+            calls++;
+            return new ByteArrayContent(new byte[2 * 1024 * 1024 + 1]);
+        }));
+        var references = new ReferenceImages(_ => "https://example.org/a.png", null, http);
+        var tools = new ChatTools(null, null, references: references);
+        Assert.DoesNotContain("search_web_images", tools.Available());
+        Assert.Empty((await tools.ExecuteAsync("get_avatar", "{}")).ImageDataUrls);
+        Assert.Equal(0, calls);
+        var search = new ReferenceImages(_ => null, (_, _) => Task.FromResult<IReadOnlyList<WebPhoto>>(
+            [new("http://site.example/a", null), new("https://127.0.0.1/b", null), new("https://site.example/large", null)]), http);
+        Assert.Empty((await search.SearchAsync("фото", new(), default)).ImageDataUrls);
+        Assert.Equal(1, calls);
+    }
+
+    private sealed class Handler(Func<Uri, HttpContent> response) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = response(request.RequestUri!) });
+    }
+}

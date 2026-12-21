@@ -180,6 +180,10 @@ public class ChatGptClientTests(ITestOutputHelper testOutputHelper)
 
         Assert.Contains("Тебя зовут REAL NEKO", prompt);
         Assert.Contains("о себе в мужском роде", prompt);
+        Assert.Contains("`g₁ = 3 ↑↑↑↑ 3`", prompt);
+        Assert.Contains("`g_n`", prompt);
+        Assert.Contains(@"g\_n или 2 \* 3", prompt);
+        Assert.Contains("LaTeX давай только по явной просьбе", prompt);
         Assert.Contains("search_images", prompt);
         Assert.Contains("[quotes имя:", prompt);
         Assert.Contains("@имя", prompt);

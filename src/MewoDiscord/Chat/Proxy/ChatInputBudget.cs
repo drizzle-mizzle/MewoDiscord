@@ -10,6 +10,8 @@ internal sealed class ChatInputBudget
     private int _text = TextLimit;
     private int _images = MaxImagesPerRequest;
 
+    internal int ImageSlots => _images;
+
     internal int Available(bool image) => image
         ? (_images > 0 ? _files : 0)
         : Math.Min(_text, _files);

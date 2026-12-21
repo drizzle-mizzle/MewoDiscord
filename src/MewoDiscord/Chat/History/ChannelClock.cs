@@ -10,6 +10,12 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
 {
     private static readonly CultureInfo _russian = CultureInfo.GetCultureInfo("ru-RU");
 
+    private static readonly string[] _prepositionalMonths =
+    [
+        "январе", "феврале", "марте", "апреле", "мае", "июне",
+        "июле", "августе", "сентябре", "октябре", "ноябре", "декабре"
+    ];
+
     internal static ChannelClock At(DateTimeOffset now) =>
         new(now, TimeZoneInfo.TryFindSystemTimeZoneById(AppConfig.LocalTimeZone, out var zone) ? zone : TimeZoneInfo.Utc);
 
@@ -21,6 +27,18 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
 
     internal string Format(DateTimeOffset value) =>
         TimeZoneInfo.ConvertTime(value, zone).ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture);
+
+    internal HistoryPeriod? ImagePeriod(string? from, string? through)
+    {
+        if (!DateTime.TryParseExact(from, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start) ||
+            !DateTime.TryParseExact(through, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end) ||
+            start.Year < 2015 || end < start || end.Year > Local.Year)
+        {
+            return null;
+        }
+
+        return LocalRange(start, end.AddDays(1));
+    }
 
     // Интервал задаёт только текст нового запроса. Инструмент не может расширить его.
     internal HistoryPeriod? Parse(string request)
@@ -54,6 +72,12 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
         }
 
         var today = Local.Date;
+        if (YearRegex().Match(text) is { Success: true } year)
+        {
+            var start = new DateTime(today.Year - (year.Groups["previous"].Success ? 1 : 0), 1, 1);
+            return LocalRange(start, start.AddYears(1));
+        }
+
         var calendar = CalendarRegex().Match(text);
         if (calendar.Success)
         {
@@ -92,10 +116,14 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
             return LocalRange(start.Value, end);
         }
 
-        var month = MonthRegex().Match(text);
-        if (month.Success && MonthStart(month.Groups["month"].Value, today, month.Groups["year"].Value) is { } first)
+        foreach (Match month in MonthRegex().Matches(text))
         {
-            return LocalRange(first, first.AddMonths(1));
+            var name = month.Groups["month"].Value;
+            if ((!month.Groups["in"].Success || _prepositionalMonths.Contains(name)) &&
+                MonthStart(name, today, month.Groups["year"].Value) is { } first)
+            {
+                return LocalRange(first, first.AddMonths(1));
+            }
         }
 
         var days = DayRegex().Match(text);
@@ -152,6 +180,11 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
         if (index < 0)
         {
             index = Array.IndexOf(_russian.DateTimeFormat.MonthNames, name);
+        }
+
+        if (index < 0)
+        {
+            index = Array.IndexOf(_prepositionalMonths, name);
         }
 
         if (index is < 0 or >= 12)
@@ -223,8 +256,11 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
     [GeneratedRegex(@"\b(?:с\s+начала\s+(?:этой\s+|этого\s+)?(?<unit>[а-я]+)(?:\s+(?<year>[0-9]{4}))?|за\s+(?<previous>прошлую|прошлый)\s+(?<unit>неделю|месяц|год))" + EndDatePattern)]
     private static partial Regex CalendarRegex();
 
-    [GeneratedRegex(@"\bза\s+(?<month>[а-я]+)(?:\s+(?<year>[0-9]{4}))?\b")]
+    [GeneratedRegex(@"\b(?:за|(?<in>в))\s+(?<month>[а-я]+)(?:\s+(?<year>[0-9]{4}))?\b")]
     private static partial Regex MonthRegex();
+
+    [GeneratedRegex(@"\bв\s+(?:этом|текущем|(?<previous>прошлом))\s+году\b")]
+    private static partial Regex YearRegex();
 
     [GeneratedRegex(@"\b(?:(?<since>с|со)\s+)?(?<day>сегодня|вчера|позавчера)\b")]
     private static partial Regex DayRegex();

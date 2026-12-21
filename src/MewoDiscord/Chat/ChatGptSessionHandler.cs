@@ -21,7 +21,7 @@ public static partial class ChatGptSessionHandler
         IReadOnlyList<ChatGptClient.InputFile> Files,
         ChatGptClient.ChatContext Context,
         IReadOnlyDictionary<string, ulong> Mentionable,
-        VideoTurn? Videos = null, ChannelHistory? History = null);
+        VideoTurn? Videos = null, ChannelHistory? History = null, ReferenceImages? References = null);
 
     public static async Task<bool> TryHandleAsync(SocketUserMessage message, DiscordSocketRestClient rest)
     {
@@ -57,6 +57,15 @@ public static partial class ChatGptSessionHandler
 
         if (!message.MentionedUsers.Any(u => u.Id == botId))
         {
+            var active = ChatGptSessionStore.FindLastActive(message.Channel.Id);
+            if (AppConfig.ChatGptSettings.AutoContinue && active?.GuildId == guild.Id && active.Conversation is { } window &&
+                window.TryCandidate(message.Id, message.Author.Id, message.Timestamp, message.Content,
+                    referencedId != null || message.MentionedUsers.Count > 0 || message.MentionedRoleIds.Count > 0 ||
+                    message.MentionedEveryone || message.Attachments.Count > 0))
+            {
+                QueueTurn(message, rest, active, null, candidate: window);
+            }
+
             return false;
         }
 
@@ -113,36 +122,68 @@ public static partial class ChatGptSessionHandler
         });
     }
 
-    private static void QueueTurn(SocketUserMessage message, DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry entry, IMessage? quoted, bool replyToAssistant = false)
+    private static void QueueTurn(SocketUserMessage message, DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry entry, IMessage? quoted, bool replyToAssistant = false, ConversationWindow? candidate = null)
     {
-        BackgroundTasks.Run(async () =>
+        if (candidate == null)
+        {
+            entry.Conversation = null;
+        }
+
+        BackgroundTasks.Run(async token =>
         {
             try
             {
-                await ProcessTurnAsync(message, rest, entry, quoted, replyToAssistant);
+                await ProcessTurnAsync(message, rest, entry, quoted, replyToAssistant, candidate, token);
             }
             catch (Exception ex)
             {
                 BotLogger.ReportFailure(FailureKind.Chat, "Ошибка ответа ChatGPT на сообщение {Id} ({ErrorType})", message.Id, ex.GetType().Name);
-                await ReplyAsync(message.Channel, message.Id, BotEmbeds.Error(BotMessages.ChatGptInterrupted()));
+                if (candidate == null)
+                {
+                    await ReplyAsync(message.Channel, message.Id, BotEmbeds.Error(BotMessages.ChatGptInterrupted()));
+                }
             }
         });
     }
 
-    private static async Task ProcessTurnAsync(SocketUserMessage message, DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry entry, IMessage? quoted, bool replyToAssistant)
+    private static async Task ProcessTurnAsync(SocketUserMessage message, DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry entry, IMessage? quoted, bool replyToAssistant, ConversationWindow? candidate, CancellationToken token)
     {
-        await entry.Lock.WaitAsync();
+        var guild = (message.Channel as SocketGuildChannel)?.Guild;
+        ChannelHistory? history = null;
+        if (candidate != null)
+        {
+            if (guild == null || entry.Conversation != candidate)
+            {
+                return;
+            }
+
+            history = await ChannelHistory.CreateAsync(message, guild, rest, entry);
+            if (history == null || !await candidate.ConfirmAsync(message.Author.Id, message.Content, ConversationWindow.ClassifyAsync, token))
+            {
+                return;
+            }
+        }
+
+        await entry.Lock.WaitAsync(token);
 
         try
         {
-            var guild = (message.Channel as SocketGuildChannel)?.Guild;
+            if (candidate != null && (entry.Conversation != candidate || entry.LastMessageId != candidate.Anchor ||
+                ChatGptSessionStore.FindLastActive(message.Channel.Id) != entry || history?.CheckLocalAccess?.Invoke() != true))
+            {
+                return;
+            }
 
+            entry.Conversation = null;
             var current = ChatMessageContent.Read(message);
             var text = DiscordMentions.Humanize(current.Text, message, guild);
             List<ChatGptClient.InputFile> files = [];
             var budget = new ChatInputBudget();
             using var typing = message.Channel.EnterTypingState();
-            var history = guild == null ? null : await ChannelHistory.CreateAsync(message, guild, rest, entry);
+            history ??= guild == null ? null : await ChannelHistory.CreateAsync(message, guild, rest, entry);
+
+            history?.BindImageFollowUp(entry.Runtime.History, entry.LastMessageId, quoted == null && message.Attachments.Count == 0);
+
             if (history == null && ChannelReports.IsDirectSummary(message.Content))
             {
                 var reason = AppConfig.ChatGptSettings.ChannelHistoryLimit == 0
@@ -193,7 +234,17 @@ public static partial class ChatGptSessionHandler
                 request = request with { Text = ids + "\n" + request.Text };
             }
 
-            await RunTurnAsync(message.Channel, message.Id, entry, request with { Videos = videos, History = history });
+            var sent = await RunTurnAsync(message.Channel, message.Id, entry, request with
+            {
+                Videos = videos,
+                History = history,
+                References = ReferenceImages.ForMessage(message, quoted?.Author, history)
+            });
+            if (AppConfig.ChatGptSettings.AutoContinue && history != null && sent?.Content is { Length: > 0 } answer &&
+                entry.Runtime.History is [.., { Trace.Channels.Length: 0 }])
+            {
+                entry.Conversation = new(sent.Id, message.Author.Id, sent.Timestamp, answer);
+            }
         }
         finally
         {
@@ -272,7 +323,8 @@ public static partial class ChatGptSessionHandler
 
         using var job = new ReportJob();
         await using var progress = new ReportProgress(channel, referenceMessageId, request.History, job);
-        var tools = new ChatTools(request.Videos, request.History, SnowflakeUtils.FromSnowflake(referenceMessageId), job, entry.Runtime.Memory);
+        var tools = new ChatTools(request.Videos, request.History, SnowflakeUtils.FromSnowflake(referenceMessageId), job,
+            entry.Runtime.Memory, request.References);
         tools.RecordMedia();
         var reports = request.History?.Reports;
         Task<IUserMessage?> NoticeAsync(string reason) =>

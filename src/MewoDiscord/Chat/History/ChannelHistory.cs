@@ -90,6 +90,9 @@ internal sealed partial class ChannelHistory(
                 Reports = ChannelReports.Requested(request.Content) ? crossChannel : null,
                 QuotedId = request.Reference?.MessageId.IsSpecified == true ? request.Reference.MessageId.Value : null,
                 RequesterId = viewer.Id,
+                ResolveAuthor = name => (guild.HasAllMembers ? guild.Users : request.MentionedUsers).Where(u => u.Username.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+                        DiscordUi.DiscordMentions.DisplayNameOf(u).Equals(name, StringComparison.OrdinalIgnoreCase))
+                    .Select(u => u.Id).Take(2).ToArray() is [var match] ? match : 0,
                 CheckLocalAccess = LocalAccess(guild, viewer, target)
             };
 
@@ -227,7 +230,8 @@ internal sealed partial class ChannelHistory(
     {
         var cells = sheet.Cells.Select((cell, index) =>
             $"[tile {index + 1}: {cell.MessageId}:{cell.Number}]" +
-            (number == null ? "" : $" [link: {LinkPrefix}{channelId}/{cell.MessageId}]"));
+            (number == null ? "" : $" [link: {LinkPrefix}{channelId}/{cell.MessageId}]") +
+            (cell.AuthorId == 0 ? "" : $" [user {cell.AuthorId}]"));
         var label = number == null ? "" : $" {number}";
         var caption = $"[image sheet{label}, row-major, {sheet.Columns} columns; only listed files loaded]\n" + string.Join('\n', cells);
         return new("user", caption, [BuildDataUrl("image/jpeg", sheet.Jpeg)]);

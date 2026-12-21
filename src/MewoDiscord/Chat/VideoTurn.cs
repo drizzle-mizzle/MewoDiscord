@@ -22,27 +22,30 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
 
     internal string Summary => string.Join('\n', _notes);
 
-    internal ChatGptClient.ChatTurn? Inspection { get; private set; }
+    private bool _frameRequested;
+    private bool _musicRequested;
 
-    internal bool CanOpen => AppConfig.ChatGptSettings.UseVideoTool && CanRegister && Inspection == null;
+    private bool HasVideo => AppConfig.ChatGptSettings.UseVideoTool &&
+        Current?.Sources.Any(source => source.Duration > 0) == true;
 
-    internal bool CanIdentify => ToolAvailable && !_musicChecked && AppConfig.MediaSettings.AnalyzeSounds &&
+    internal bool CanOpen => AppConfig.ChatGptSettings.UseVideoTool && CanRegister && !_frameRequested && !_musicRequested;
+
+    internal bool CanIdentify => HasVideo && !_musicChecked && !_musicRequested && AppConfig.MediaSettings.AnalyzeSounds &&
         AppConfig.MediaSettings.RecognizeMusic;
 
-    internal bool ToolAvailable => AppConfig.ChatGptSettings.UseVideoTool && Inspection == null &&
-        Current?.Sources.Any(source => source.Duration > 0) == true;
+    internal bool ToolAvailable => HasVideo && !_frameRequested;
 
     internal async Task<ChatGptClient.ChatTurn> RefineAsync(string arguments, ChatInputBudget budget)
     {
         if (!ToolAvailable || Current == null || !TryParse(arguments, Current, out var index, out var window))
         {
-            return Inspection = new("user", "[inspection unavailable: invalid video or time]", []);
+            return new("user", "[inspection unavailable: invalid video or time]", []);
         }
 
+        _frameRequested = true;
         List<ChatGptClient.InputFile> files = [];
         await InspectAsync(index, "", window, files, budget);
-        Inspection = ChatGptClient.PrepareUserTurn(_notes[^1], files);
-        return Inspection;
+        return ChatGptClient.PrepareUserTurn(_notes[^1], files);
     }
 
     internal async Task<ChatGptClient.ChatTurn> OpenAsync(ChatMedia media, ChatMediaFile file, ChatInputBudget budget)
@@ -82,8 +85,9 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
             return new("user", "[choose at least three seconds of audio]", []);
         }
 
+        _musicRequested = true;
         await InspectAsync(video - 1, "", window, [], budget, musicOnly: true);
-        return Inspection = new("user", _notes[^1], []);
+        return new("user", _notes[^1], []);
     }
 
     internal static bool TryParse(string arguments, VideoContext state, out int index, out VideoWindow? window)

@@ -1,11 +1,12 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using MewoDiscord.Chat.History;
 using MewoDiscord.Chat.Proxy;
 
 namespace MewoDiscord.Chat.Memory;
 
 internal sealed record TurnTrace(DateTimeOffset At, string Kind, ulong[] Sources, ulong[] Channels,
-    string? Brief = null, long EventId = 0);
+    string? Brief = null, long EventId = 0, ImageSearchProgress? ImageSearch = null);
 
 internal sealed record MemoryEvent(long Id, DateTimeOffset At, string Kind, string Text, ulong[] Sources,
     ulong[] Channels, bool Pinned = false);

@@ -64,6 +64,10 @@ internal sealed partial class ChatTools
             "[channel unavailable]" or "[channel selection unavailable]" => "channel_unavailable",
             "[tool failed or invalid arguments]" => "tool_failed",
             "[history exhausted]" => "history_exhausted",
+            "[invalid image search arguments]" => "invalid_arguments",
+            _ when name is "get_avatar" or "search_web_images" && result.ImageDataUrls.Count == 0 => "source_unavailable",
+            "[image search author unavailable or ambiguous]" => "invalid_arguments",
+            "[no matching image search to continue]" => "unavailable",
             "[image selection exceeds limit]" => "limit",
             "[message unavailable]" or "[file unavailable]" or "[video unavailable]" or "[images unavailable]" => "source_unavailable",
             "[image search unavailable]" or "[period unavailable]" or "[report unavailable]" or "[music lookup unavailable]" => "unavailable",
@@ -119,7 +123,8 @@ internal sealed partial class ChatTools
             }
         }
 
-        var trace = new TurnTrace(_time, kind, [.. sources.Distinct().Take(SessionMemory.MaxSources)], channels, brief);
+        var trace = new TurnTrace(_time, kind, [.. sources.Distinct().Take(SessionMemory.MaxSources)], channels, brief,
+            ImageSearch: history?.SearchProgress);
         return turn with { Trace = trace };
     }
 

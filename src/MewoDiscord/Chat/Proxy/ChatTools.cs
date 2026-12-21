@@ -8,7 +8,8 @@ using static MewoDiscord.Chat.Proxy.ChatGptClient;
 namespace MewoDiscord.Chat.Proxy;
 
 internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? history,
-    DateTimeOffset? requestedAt = null, ReportJob? job = null, SessionMemory? memory = null)
+    DateTimeOffset? requestedAt = null, ReportJob? job = null, SessionMemory? memory = null,
+    ReferenceImages? references = null)
 {
     internal const int MaxCalls = 12;
     internal const int ExtraBytes = 64 * 1024;
@@ -36,6 +37,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     internal string Hint => string.Join('\n', new[]
     {
         history?.Hint,
+        history?.ImageSearchHint,
         history?.PeriodHint is { } period ? $"{period}\n[message links: {history.LinkPrefix}CHANNEL_ID/MESSAGE_ID]" : null,
         MemoryHint()
     }.Where(part => !string.IsNullOrEmpty(part)));
@@ -173,6 +175,16 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
         if (_budget.Available(true) > 0)
         {
+            if (references?.CanGetAvatar == true)
+            {
+                yield return "get_avatar";
+            }
+
+            if (references?.CanSearch == true)
+            {
+                yield return "search_web_images";
+            }
+
             if (history?.CanSearchImages == true && _remaining >= 4096)
             {
                 yield return "search_images";
@@ -211,7 +223,10 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             var args = json.RootElement;
             string[] Strings(string key) => [.. args.GetProperty(key).EnumerateArray().Select(value => value.GetString() ?? "")];
 
-            _requiresHistory |= name == "search_images";
+            string? Option(string key) => args.TryGetProperty(key, out var value) ? value.GetString() : null;
+
+            _requiresHistory |= name == "search_images" || name == "get_avatar" && history != null &&
+                ulong.TryParse(Option("user"), out var userId) && history.HasVisibleAuthor(userId);
             var summary = history?.CanReadPeriod == true && history.Query.Contains("сводк", StringComparison.OrdinalIgnoreCase);
             var reportBytes = _remaining - 64;
             var ids = name is "channel_stats" or "summarize_channels" && args.TryGetProperty("ids", out _) ? Strings("ids") : [];
@@ -234,7 +249,9 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
                 "read_period" => new("user", await history!.ReadPeriodAsync(_remaining - 64), []),
                 "read_history" => new("user", await history!.ReadPageAsync(), []),
                 "read_messages" => new("user", await history!.ReadMessagesAsync(Strings("ids")), []),
-                "search_images" => await history!.SearchImagesAsync(_budget),
+                "get_avatar" => await references!.AvatarAsync(Option("user") ?? "self", _budget, Job.Token),
+                "search_web_images" => await references!.SearchAsync(Option("query") ?? "", _budget, Job.Token),
+                "search_images" => await history!.SearchImagesAsync(_budget, Option("mode"), Option("from"), Option("through"), Option("author")),
                 "inspect_images" => await history!.InspectAsync(Strings("files"), _budget),
                 "open_video" when await history!.FileAsync(args.GetProperty("file").GetString() ?? "") is { } source =>
                     await videos!.OpenAsync(source.Message.Media, source.File, _budget),

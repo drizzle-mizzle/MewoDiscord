@@ -3,7 +3,7 @@ using MewoDiscord.Infrastructure;
 
 namespace MewoDiscord.Media.Analysis;
 
-internal record SheetImage(ulong MessageId, int Number, string Url);
+internal record SheetImage(ulong MessageId, int Number, string Url, ulong AuthorId = 0);
 
 internal record ImageSheet(byte[] Jpeg, int Columns, IReadOnlyList<SheetImage> Cells)
 {

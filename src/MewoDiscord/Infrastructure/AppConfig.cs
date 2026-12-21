@@ -94,6 +94,8 @@ public static class AppConfig
 
         public int ChannelHistoryLimit => Math.Clamp(GetInt(SectionName, nameof(ChannelHistoryLimit), 160), 0, 200);
 
+        public bool AutoContinue => GetBool(SectionName, nameof(AutoContinue), true);
+
         public bool UseVideoTool => GetBool(SectionName, nameof(UseVideoTool), true);
 
         public string ReasoningEffort => Get(SectionName, nameof(ReasoningEffort), "high");

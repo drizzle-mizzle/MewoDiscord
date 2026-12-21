@@ -113,6 +113,7 @@ public class HistoryMediaTests
             Assert.Contains("frame at", detail.Text);
             Assert.Single(detail.ImageDataUrls);
             Assert.DoesNotContain("inspect_video", tools.Available());
+            Assert.Contains("identify_music", tools.Available());
             Assert.Equal(1, handler.Downloads);
         }
         finally
@@ -149,6 +150,9 @@ public class HistoryMediaTests
             Assert.Equal(1, handler.Downloads);
             Assert.Equal(source, videos.Current!.Sources[0]);
             Assert.DoesNotContain("identify_music", tools.Available());
+            Assert.Contains("inspect_video", tools.Available());
+            var detail = await tools.ExecuteAsync("inspect_video", """{"video":1,"mode":"frame","time":1}""");
+            Assert.Single(detail.ImageDataUrls);
             Assert.DoesNotContain("inspect_video", tools.Available());
         }
         finally
@@ -190,7 +194,9 @@ public class HistoryMediaTests
         };
         var tools = new ChatTools(null, history);
         var turn = new ChatTurn("user", query, []);
-        var prepared = Assert.Single((await tools.PrepareAsync([turn]))!);
+        await tools.PrepareAsync([turn]);
+        await tools.ExecuteAsync("search_images", "{}");
+        var prepared = Assert.Single(tools.WithResults([turn]));
         Assert.Equal(3, pages);
         var loaded = Math.Min(12, images);
         var last = images - loaded + 1;
@@ -216,6 +222,129 @@ public class HistoryMediaTests
             Assert.Single(zoom.ImageDataUrls);
             Assert.Contains("[tile 1: 1:2]", zoom.Text);
         }
+    }
+
+    [Fact]
+    public async Task ИщиДальшеПоказываетШестнадцатуюКартинкуБезПовторнойЗагрузкиПервыхДвенадцати()
+    {
+        if (Environment.GetEnvironmentVariable("MEWO_TEST_FFMPEG") != "1")
+        {
+            return;
+        }
+
+        var png = await SampleAsync("png");
+        var downloads = new List<string>();
+        using var http = new HttpClient(new Handler(url =>
+        {
+            downloads.Add(url);
+            return png;
+        }));
+        ulong[] ids = [22, 21];
+        var messages = ids.Select(id => new ChatMedia(id,
+            [.. Enumerable.Range(1, 8).Select(i => new ChatMediaFile((ulong)i,
+                $"https://cdn.discordapp.com/{id}/{i}.png", "a.png", "image/png"))], null, false)).ToArray();
+        var bounds = new List<ulong>();
+        ChannelHistory Page(string query, ulong? quoted = null) =>
+            new(1, 2, 100, quoted == null ? 120UL : 122UL, 160, (_, _) => throw new InvalidOperationException(),
+                _ => throw new InvalidOperationException(), client: http, query: query)
+            {
+                RequesterId = 7,
+                QuotedId = quoted,
+                ImagePage = (before, _) =>
+                {
+                    bounds.Add(before);
+                    return Task.FromResult<IReadOnlyList<ChatMedia>>([.. messages.Where(m => m.MessageId < before)]);
+                }
+            };
+
+        var session = new ChatGptSession();
+        var first = Page("найди тут картинку с пивом мотор");
+        var tools = new ChatTools(null, first);
+        var question = new ChatTurn("user", first.Query, []);
+        await tools.PrepareAsync([question]);
+        var result = await tools.ExecuteAsync("search_images", "{}");
+        Assert.Contains("can continue: yes", result.Text);
+        Assert.Contains("[tile 2: 21:4]", result.Text);
+        Assert.Equal(12, downloads.Count);
+        var turn = tools.Remember(tools.IncludeResults(question), 120, first.Query, new(), false);
+        session.Commit(turn, new("Не нашёл, искать дальше?", []), 121);
+
+        var next = Page("ищи дальше", 121);
+        next.BindImageFollowUp(session.History, 121);
+        var follow = new ChatTools(null, next);
+        var history = follow.VisibleHistory(session.History);
+        Assert.Empty(history[0].ImageDataUrls);
+        Assert.Equal(2, session.History[0].ImageDataUrls.Count);
+        var prepared = (await follow.PrepareAsync([.. history, new("user", next.Query, [])]))![^1];
+        Assert.Equal(new ulong[] { 120, 22 }, bounds);
+        Assert.Single(prepared.ImageDataUrls);
+        Assert.Contains("[tile 1: 21:5]", prepared.Text);
+        Assert.Contains("[tile 4: 21:8] [link: https://discord.com/channels/1/2/21]", prepared.Text);
+        Assert.Contains("can continue: no", prepared.Text);
+        Assert.Equal(16, downloads.Count);
+        Assert.Equal(16, downloads.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task РазмерСледующегоВложенияПереноситЕгоНаНовуюСтраницу()
+    {
+        if (Environment.GetEnvironmentVariable("MEWO_TEST_FFMPEG") != "1")
+        {
+            return;
+        }
+
+        var png = await SampleAsync("png");
+        var handler = new Handler(_ => png);
+        using var http = new HttpClient(handler);
+        var history = new ChannelHistory(1, 2, 100, 120, 160, (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException(), client: http)
+        {
+            RequesterId = 7,
+            ImagePage = (_, _) => Task.FromResult<IReadOnlyList<ChatMedia>>([new(20,
+                [new(1, "https://cdn.discordapp.com/1.png", "a.png", "image/png", 12 * 1024 * 1024),
+                 new(2, "https://cdn.discordapp.com/2.png", "b.png", "image/png", 12 * 1024 * 1024)], null, false)])
+        };
+        var result = await history.SearchImagesAsync(new());
+        Assert.Contains("download limit", result.Text);
+        Assert.Equal(1, handler.Downloads);
+        Assert.Equal(21UL, history.SearchProgress!.Before);
+        Assert.Equal(1, history.SearchProgress.Skip);
+    }
+
+    [Fact]
+    public async Task ФильтрАвтораНеСкачиваетЧужиеКартинкиИНеТратитНаНихЛимит()
+    {
+        if (Environment.GetEnvironmentVariable("MEWO_TEST_FFMPEG") != "1")
+        {
+            return;
+        }
+
+        var png = await SampleAsync("png");
+        var downloaded = new List<string>();
+        using var http = new HttpClient(new Handler(url =>
+        {
+            downloaded.Add(url);
+            return png;
+        }));
+        var history = new ChannelHistory(1, 2, 100, 120, 160, (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException(), client: http, query: "найди в этом канале фото, которое я присылал")
+        {
+            RequesterId = 7,
+            ImagePage = (_, _) => Task.FromResult<IReadOnlyList<ChatMedia>>([.. Enumerable.Range(1, 20).Select(i =>
+                new ChatMedia((ulong)i, [new(1, $"https://cdn.discordapp.com/{i}.png", "a.png", "image/png")],
+                    null, false) { AuthorId = i == 1 ? 7UL : 8UL })])
+        };
+        var tools = new ChatTools(null, history);
+        await tools.PrepareAsync([new("user", history.Query, [])]);
+        Assert.Empty(downloaded);
+        var result = await tools.ExecuteAsync("search_images", """{"author":"self"}""");
+        Assert.Equal("https://cdn.discordapp.com/1.png", Assert.Single(downloaded));
+        Assert.Single(result.ImageDataUrls);
+        Assert.Contains("messages scanned: 20; images loaded: 1; skipped: 0", result.Text);
+        Assert.Contains("[user 7]", result.Text);
+        Assert.True(history.HasVisibleAuthor(7));
+        Assert.False(history.HasVisibleAuthor(8));
+        Assert.Equal(11, history.ImageSlots);
     }
 
     private static ChannelHistory History(HttpClient client)

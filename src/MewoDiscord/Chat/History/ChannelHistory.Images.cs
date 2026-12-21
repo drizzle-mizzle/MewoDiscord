@@ -7,19 +7,62 @@ using static MewoDiscord.Chat.Proxy.ChatGptClient;
 
 namespace MewoDiscord.Chat.History;
 
+internal sealed record ImageSearchProgress(ulong Requester, HistoryPeriod? Period, ulong Before, int Skip,
+    int Scanned = 0, int Loaded = 0, ulong? Author = null);
+
 internal sealed partial class ChannelHistory
 {
     internal const int ImageSearchLimit = 1000;
     private readonly Dictionary<string, SheetImage> _searchFiles = [];
-    private readonly bool _searchEnabled = limit > 0 && !query.Contains('#') && ImageRegex().IsMatch(query);
+    private readonly bool _searchEnabled = limit > 0;
+    private ImageSearchProgress? _previousSearch;
+    private bool _directContinue;
+    private bool _directRefinement;
     private bool _searched;
 
     internal Func<ulong, int, Task<IReadOnlyList<ChatMedia>>>? ImagePage { get; init; }
 
-    internal bool CanSearchImages => !_searched && _searchEnabled && ImagePage != null && CanInspect &&
-        Reports?.Explicit != true && (_period != null || HereRegex().IsMatch(query));
+    internal Func<string, ulong>? ResolveAuthor { get; init; }
 
-    internal bool DirectImageSearch => CanSearchImages && FindRegex().IsMatch(query);
+    internal bool CanSearchImages => !_searched && _searchEnabled && ImagePage != null && CanInspect &&
+        Reports?.Explicit != true;
+
+    internal bool DirectImageSearch => CanSearchImages && (_directContinue || _directRefinement);
+
+    internal string? ImageSearchHint => CanSearchImages && _previousSearch is { } last
+        ? $"[last image search by this requester: messages scanned: {last.Scanned}; images loaded: {last.Loaded}; " +
+            $"can continue: {(last.Before > 0 ? "yes" : "no")}; {DescribePeriod(last.Period)}; author: {last.Author?.ToString() ?? "any"}]"
+        : null;
+
+    private string DescribePeriod(HistoryPeriod? period) => period is { } range && clock != null
+        ? $"period: {clock.Format(range.Start)} to {clock.Format(range.End)}, end exclusive" : "no date filter";
+
+    internal ImageSearchProgress? SearchProgress { get; private set; }
+
+    internal void BindImageFollowUp(IReadOnlyList<ChatTurn> turns, ulong anchor, bool allowDirect = true)
+    {
+        if (!CanSearchImages || RequesterId == 0)
+        {
+            return;
+        }
+
+        var previous = turns.LastOrDefault(turn => turn.Role == "assistant" && turn.Trace?.ImageSearch?.Requester == RequesterId);
+        if (previous?.Trace is not { ImageSearch: { } progress } trace ||
+            trace.Channels.Length > 0 && (Directory == null || !trace.Channels.All(Directory.SnapshotAccess())))
+        {
+            return;
+        }
+
+        _previousSearch = progress;
+        if (allowDirect && previous == turns[^1] && (QuotedId == null || QuotedId == anchor) && query.Length <= 128)
+        {
+            _directRefinement = _period != null && DateReplyRegex().IsMatch(query);
+            _directContinue = progress.Before > 0 && ContinueRegex().IsMatch(query);
+        }
+    }
+
+    internal bool HasVisibleAuthor(ulong id) => id != 0 && CheckLocalAccess?.Invoke() != false &&
+        (_messages.Values.Any(message => message?.AuthorId == id) || _searchFiles.Values.Any(file => file.AuthorId == id));
 
     internal bool ImageSearchPartial { get; private set; }
 
@@ -30,24 +73,68 @@ internal sealed partial class ChannelHistory
             return new(item.Id, [], null, false);
         }
 
-        return ChatMedia.Read(item);
+        return ChatMedia.Read(item) with { AuthorId = item.Author.Id };
     }
 
-    internal async Task<ChatTurn> SearchImagesAsync(ChatInputBudget budget)
+    internal async Task<ChatTurn> SearchImagesAsync(ChatInputBudget budget, string? mode = null,
+        string? from = null, string? through = null, string? author = null)
     {
         if (!CanSearchImages || budget.Available(true) == 0 || CheckLocalAccess?.Invoke() == false)
         {
             return new("user", "[image search unavailable]", []);
         }
 
+        mode ??= _directContinue ? "continue" : "new";
+        var resume = mode == "continue";
+        var period = _period;
+        var authorId = resume || _directRefinement ? _previousSearch?.Author : null;
+        if (author != null)
+        {
+            var id = author == "self" ? RequesterId :
+                ulong.TryParse(author, out var number) ? number : ResolveAuthor?.Invoke(author.TrimStart('@')) ?? 0;
+            if (id == 0 || resume && id != authorId)
+            {
+                return new("user", "[image search author unavailable or ambiguous]", []);
+            }
+
+            authorId = id;
+        }
+
+        if (mode is not ("new" or "continue") || resume && (from != null || through != null))
+        {
+            return new("user", "[invalid image search arguments]", []);
+        }
+
+        if (resume)
+        {
+            if (_previousSearch is not { Before: > 0 } previous || period != null && period != previous.Period)
+            {
+                return new("user", "[no matching image search to continue]", []);
+            }
+
+            period = previous.Period;
+        }
+        else if (from != null || through != null)
+        {
+            if (clock?.ImagePeriod(from, through) is not { } selected)
+            {
+                return new("user", "[invalid image search arguments]", []);
+            }
+
+            period ??= selected;
+        }
+
         _searched = true;
-        var lower = _period == null ? 0UL : SnowflakeUtils.ToSnowflake(_period.Value.Start);
-        var before = _period == null ? _current : Math.Min(_current, SnowflakeUtils.ToSnowflake(_period.Value.End));
+        var lower = period == null ? 0UL : SnowflakeUtils.ToSnowflake(period.Value.Start);
+        var upper = period == null ? _current : SnowflakeUtils.ToSnowflake(period.Value.End);
+        var before = Math.Min(_current, resume ? Math.Min(_previousSearch!.Before, upper) : upper);
+        var skip = resume ? _previousSearch!.Skip : 0;
         var scanned = 0;
         var skipped = 0;
         var status = "complete";
         var files = new List<SheetImage>();
         var capacity = Math.Min(_images, _sheets * 10);
+        var remainingBytes = _downloads.Remaining;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         while (before > lower)
         {
@@ -80,7 +167,13 @@ internal sealed partial class ChannelHistory
             foreach (var item in items.TakeWhile(item => item.MessageId >= lower))
             {
                 scanned++;
-                for (var i = 0; i < Math.Min(item.Files.Count, 10); i++)
+                if (authorId != null && item.AuthorId != authorId)
+                {
+                    continue;
+                }
+
+                var first = item.MessageId + 1 == before ? skip : 0;
+                for (var i = first; i < Math.Min(item.Files.Count, 10); i++)
                 {
                     var file = item.Files[i];
                     if (string.IsNullOrEmpty(file?.Name))
@@ -101,13 +194,17 @@ internal sealed partial class ChannelHistory
                         continue;
                     }
 
-                    if (files.Count == capacity)
+                    if (files.Count == capacity || file.Size > remainingBytes)
                     {
-                        status = "image limit";
+                        // Discord исключает верхнюю границу. Вернёмся к первому невыбранному файлу.
+                        before = item.MessageId + 1;
+                        skip = i;
+                        status = files.Count == capacity ? "image limit" : "download limit";
                         break;
                     }
 
-                    files.Add(new(item.MessageId, i + 1, file.Url));
+                    remainingBytes -= Math.Max(0, file.Size ?? 0);
+                    files.Add(new(item.MessageId, i + 1, file.Url, item.AuthorId));
                 }
 
                 if (status != "complete")
@@ -122,6 +219,7 @@ internal sealed partial class ChannelHistory
             }
 
             before = items[^1].MessageId;
+            skip = 0;
         }
 
         var views = new List<ChatTurn>();
@@ -153,22 +251,26 @@ internal sealed partial class ChannelHistory
         }
 
         skipped += files.Count - _searchFiles.Count;
+        SearchProgress = new(RequesterId, period, status == "complete" ? 0 : before,
+            status == "complete" ? 0 : skip, scanned, _searchFiles.Count, authorId);
         ImageSearchPartial = skipped > 0 || status != "complete";
         var coverage = ImageSearchPartial ? "partial" : "complete";
         BotLogger.Information("Чат: поиск картинок, сообщений {Scanned}, загружено {Loaded}, пропущено {Skipped}, итог {Status}",
             scanned, _searchFiles.Count, skipped, status);
         var header = $"[image search: this channel including before session; {coverage}; scan: {status}; newest first; " +
-            $"messages scanned: {scanned}; images loaded: {_searchFiles.Count}; skipped: {skipped}]";
+            $"messages scanned: {scanned}; images loaded: {_searchFiles.Count}; skipped: {skipped}; " +
+            $"can continue: {(SearchProgress.Before > 0 ? "yes" : "no")}; {DescribePeriod(period)}; " +
+            $"author: {authorId?.ToString() ?? "any"}; {(resume ? "continued from previous page" : "new search")}]";
+
         return new("user", string.Join('\n', views.Select(view => view.Text).Prepend(header)),
             [.. views.SelectMany(view => view.ImageDataUrls)]);
     }
 
-    [GeneratedRegex(@"\b(?:картинк\w*|изображени\w*|фото\w*|скрин\w*|мем(?:а|ы|ов)?|арт(?:ы|а)?|images?|pictures?|photos?|screenshots?|memes?)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex ImageRegex();
+    private const string ReplyStart = @"^\s*(?:<@!?\d+>[\s,]*)?(?:(?:да|ну|давай|пожалуйста|попробуй)[\s,]+)*";
 
-    [GeneratedRegex(@"\b(?:здесь|тут|(?:в|из|по)\s+(?:(?:этом|этому|этого|нашем|нашему|нашего)\s+)?(?:канал[аеу]|чат[аеу])|(?:this|the)\s+(?:channel|chat)|here)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex HereRegex();
+    [GeneratedRegex(ReplyStart + @"(?:(?:(?:ищи|поищи|посмотри|листай)\s+)?(?:дальше|глубже|ещ[её]|выше)|продолж(?:ай|и)(?:\s+(?:искать|поиск))?)(?:[,\s]+пожалуйста)?[.!?,\s]*$", RegexOptions.IgnoreCase)]
+    private static partial Regex ContinueRegex();
 
-    [GeneratedRegex(@"^\s*(?:<@!?\d+>[\s,]*)?(?:(?:ну[ -]ка|пожалуйста|давай|можешь|попробуй|please|can you)[\s,]+)*(?:найди|поищи|отыщи|покажи|разыщи|найти|поискать|find|search|look for|show)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex FindRegex();
+    [GeneratedRegex(ReplyStart + @"(?:(?:ищи|поищи|посмотри|это было|было|вроде|кажется|тогда)[\s,]+)*(?:(?:в|за)\s+[а-яё]+(?:\s+\d{4}(?:\s+года)?)?|вчера|сегодня|позавчера)[.!?,\s]*$", RegexOptions.IgnoreCase)]
+    private static partial Regex DateReplyRegex();
 }

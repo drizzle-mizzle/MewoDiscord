@@ -22,7 +22,14 @@ internal sealed partial class ChatTools
         "get_recent_operations", "get_operation_status", "get_session_summary", "search_memory", "recall_event", "reopen_source"
     ];
 
-    private static readonly string[] _commands = ["avatar editing", "media conversion", "video download"];
+    private static readonly string[] _commands =
+    [
+        "Direct request with attached or quoted file: convert, trim, crop, resize, extract frame or audio",
+        "Direct request with YouTube URL: download, clip or convert",
+        "Discord commands: /help, /chatgpt new, /chatgpt sessions",
+        "Admin interactions only: /purge, /say, /reinstall, /chatgpt-auth",
+        "Automatic previews: X, Telegram, YouTube. X translation via reaction"
+    ];
 
     private readonly HashSet<ulong> _dependencies = [];
     private bool _requiresHistory;
@@ -53,7 +60,9 @@ internal sealed partial class ChatTools
     internal IReadOnlyList<ChatTurn> VisibleHistory(IReadOnlyList<ChatTurn> turns)
     {
         var visible = SnapshotAccess();
-        return [.. turns.Where(turn => turn.Trace == null || visible(turn.Trace.Channels))];
+        var searching = history?.DirectImageSearch == true;
+        return [.. turns.Where(turn => turn.Trace == null || visible(turn.Trace.Channels))
+            .Select(turn => searching && turn.Trace?.ImageSearch != null ? turn with { ImageDataUrls = [] } : turn)];
     }
 
     internal bool CanCarry(ulong[] channels)
@@ -111,7 +120,7 @@ internal sealed partial class ChatTools
                     enabled = Available(),
                     channels = Directory?.Ready == true ? "available" : "unavailable",
                     period = history?.PeriodHint,
-                    commands = _commands
+                    separateActions = _commands
                 });
             case "get_environment":
                 return Result(new

@@ -45,6 +45,8 @@ internal sealed record ChatMediaFile(
 
 internal sealed record ChatMedia(ulong MessageId, List<ChatMediaFile> Files, PostLink? Post, bool HasGallery)
 {
+    internal ulong AuthorId { get; init; }
+
     internal bool NeedsRefresh => Files.Any(item => !item.Available && !item.Preview) ||
         (HasGallery || Post != null) && Files.All(item => item.Preview);
 

@@ -349,7 +349,8 @@ public static class ConvertMedia
                     text,
                     [new ChatGptClient.InputFile(fileName, image, MimeOf(fileName))],
                     new ChatGptClient.ChatContext(guild.CurrentUser.DisplayName, author),
-                    new Dictionary<string, ulong>(StringComparer.OrdinalIgnoreCase) { [author] = message.Author.Id }));
+                    new Dictionary<string, ulong>(StringComparer.OrdinalIgnoreCase) { [author] = message.Author.Id },
+                    References: ReferenceImages.ForMessage(message)));
         }
         finally
         {

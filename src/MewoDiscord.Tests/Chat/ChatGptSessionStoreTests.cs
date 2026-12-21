@@ -43,6 +43,22 @@ public class ChatGptSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void ПозицияПоискаВосстанавливаетсяПослеПерезапуска()
+    {
+        var entry = ChatGptSessionStore.Create(1, 2, 100);
+        var now = new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
+        var progress = new ImageSearchProgress(7, new ChannelClock(now, TimeZoneInfo.Utc).Parse("в сентябре"),
+            123, 4, 200, 12);
+        var trace = new TurnTrace(now, "images", [120], [], ImageSearch: progress);
+        entry.Runtime.Commit(new("user", "поищи", [], Trace: trace), new("Не нашёл", []), 130);
+        ChatGptSessionStore.Rebind(entry, 130);
+        ChatGptSessionStore.Load();
+
+        var loaded = ChatGptSessionStore.FindInChannel(1, 2, 130)!;
+        Assert.Equal(progress, loaded.Runtime.History[^1].Trace!.ImageSearch);
+    }
+
+    [Fact]
     public async Task ФоновоеСжатиеПроверяетДоступДоИПослеОтветаИНеБлокируетНовыйХод()
     {
         var entry = ChatGptSessionStore.Create(1, 2, 100);

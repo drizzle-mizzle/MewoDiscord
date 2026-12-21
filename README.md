@@ -83,6 +83,26 @@ optionally, `InstantModel` to models available through your proxy.
 - Add a YouTube link to `@бот скачай с 1:00 до 1:30`. Some streams require a full download.
 - Try `@бот добавь @другу шляпу` to edit a profile picture.
 
+### Combining images
+
+In an active chat, try `Найди фото музыканта в интернете и замени его персонажем с моей аватарки`.
+Mewo can use the author's avatar, a mentioned participant's avatar or the avatar of
+someone found in channel history. It can combine these with uploads, video frames
+and photos from a web search. The result is posted in chat. Discord profiles stay unchanged.
+
+Web photos and image editing require `UseWebSearch` and a compatible Responses API proxy.
+Mewo sends the photo query to web search and fetches up to three public images
+(2 MiB each). If the provider only returns links, Mewo tries the pages' preview images.
+
+### Follow-up messages
+
+After a local text reply, Mewo considers the next two messages for up to three
+minutes. A short follow-up such as `А почему?` can continue the same session
+without a mention. The author, elapsed time, message order and question mark
+affect selection. The instant model receives a short excerpt of the bot's last
+answer and the candidate text to check who is being addressed. Set `AutoContinue: false`
+under `[CHATGPT_SETTINGS]` to disable this behavior. It also requires channel history.
+
 ### Channel history
 
 Mention Mewo or reply to its latest answer and ask about the conversation, for example
@@ -97,8 +117,17 @@ images fit on one numbered sheet. A single image can be requested for closer ins
 Ask `Найди в этом канале картинку с пивом «Мотор»` to look for an image posted
 before the current session. Mewo scans up to 1,000 messages in this channel, newest
 first, and sends up to 12 images in two numbered sheets to the model. The scan
-uses a shared 20 MiB download budget. Ask for a specific period to narrow the
-search. Matches link back to the original Discord message.
+uses a shared 20 MiB download budget per turn. Matches link back to the original
+Discord message.
+
+For `Найди фото, которое я присылал в этом году`, Mewo can filter by Discord author
+before downloading images. The 1,000-message limit still counts all scanned posts.
+Mention the author if their name is ambiguous.
+
+Reply `Ищи дальше` to pick up at the next file or `В сентябре` to search that
+month from the newest message. Mewo can also infer the search or date range from
+the conversation. It remembers each requester's last search while the exchange
+remains in this session's recent history.
 
 Both the requester and Mewo need Read Message History. Ordinary browsing stays in
 the current channel and starts at session creation or the last saved bot reply
