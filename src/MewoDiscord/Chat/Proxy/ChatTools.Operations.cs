@@ -1,0 +1,132 @@
+using MewoDiscord.Chat.Memory;
+using static MewoDiscord.Chat.Proxy.ChatGptClient;
+
+namespace MewoDiscord.Chat.Proxy;
+
+internal sealed partial class ChatTools
+{
+    internal void RecordNotice(string code, bool retryable = false)
+    {
+        var tool = _reports?.PreviewOnly == true ? "list_channels" :
+            _reports?.Explicit == true ? "summarize_channels" : "summarize_period";
+        _memory.Record(_time, tool, "error", code, retryable);
+    }
+
+    internal void RecordPreview(int count) =>
+        _memory.Record(_time, "list_channels", "success", count == 0 ? "empty" : "ok");
+
+    internal void RecordMedia()
+    {
+        if (videos?.Summary.Length is not > 0)
+        {
+            return;
+        }
+
+        var skipped = videos.SkippedFrames;
+        _memory.Record(_time, "inspect_video", skipped ? "partial" : "success", skipped ? "media_skipped" : "ok");
+        if (videos.MusicFound is { } found)
+        {
+            _memory.Record(_time, "identify_music", "success", found ? "match" : "no_match");
+        }
+    }
+
+    internal void RecordResponseFailure(bool unauthorized) =>
+        _memory.Record(_time, "chat_response", "error", unauthorized ? "unauthorized" : "model_unavailable", !unauthorized);
+
+    private void TrackOperation(string name, ChatTurn result, bool truncated)
+    {
+        if (_systemTools.Contains(name))
+        {
+            return;
+        }
+
+        if (Job.Started)
+        {
+            var code = Job.Cancelled ? "cancelled" : Job.Token.IsCancellationRequested ? "timeout" :
+                Job.Channels == 0 ? Job.AccessDenied ? "access_denied" : Job.Read == 0 ? "read_failed" : "digest_failed" :
+                Job.Total.Partial || _reports?.Skipped > 0 ? "partial_coverage" : Job.NoMessages ? "empty" : "ok";
+            var status = code switch
+            {
+                "ok" or "empty" => "success",
+                "partial_coverage" => "partial",
+                _ => "error"
+            };
+            var local = Directory?.Exposed.Count is null or 0;
+            _memory.Record(_time, name, status, code, code is "timeout" or "read_failed" or "digest_failed",
+                local ? Job.Total.Count : null, local ? Job.Channels : null);
+            return;
+        }
+
+        var first = result.Text.Split('\n', 2)[0];
+        var outcome = first switch
+        {
+            "[channel unavailable]" or "[channel selection unavailable]" => "channel_unavailable",
+            "[tool failed or invalid arguments]" => "tool_failed",
+            "[history exhausted]" => "history_exhausted",
+            "[image selection exceeds limit]" => "limit",
+            "[message unavailable]" or "[file unavailable]" or "[video unavailable]" or "[images unavailable]" => "source_unavailable",
+            "[period unavailable]" or "[report unavailable]" or "[music lookup unavailable]" => "unavailable",
+            _ when name == "identify_music" => result.Text.Contains("[music match unavailable]", StringComparison.Ordinal)
+                ? "no_match" : result.Text.Contains("[music match ", StringComparison.Ordinal) ? "match" : "invalid_arguments",
+            _ when name is "open_video" or "inspect_video" && result.ImageDataUrls.Count == 0 => "no_frames",
+            _ when first.StartsWith("[select ", StringComparison.Ordinal) => "invalid_arguments",
+            _ when truncated || name == "read_period" && history?.PartialCoverage != null => "partial_coverage",
+            _ => "ok"
+        };
+        var state = outcome switch
+        {
+            "ok" or "match" or "no_match" or "history_exhausted" => "success",
+            "partial_coverage" or "no_frames" => "partial",
+            _ => "error"
+        };
+        _memory.Record(_time, name, state, outcome, outcome == "tool_failed");
+    }
+
+    internal ChatTurn Remember(ChatTurn turn, ulong requestId, string question, ChatContext context, bool generated)
+    {
+        var channels = _dependencies.Concat(Directory?.Exposed ?? []).Distinct().Order().ToArray();
+        var sources = new List<ulong> { requestId };
+        if (history?.QuotedId is { } quoted)
+        {
+            sources.Add(quoted);
+        }
+
+        if (history != null)
+        {
+            sources.AddRange(history.Sources);
+        }
+
+        if (videos?.Summary.Length > 0 && videos.Current != null)
+        {
+            sources.AddRange(videos.Current.Sources.Select(video => video.MessageId));
+        }
+
+        var kind = Job.Started ? "report" : generated ? "generated_image" : videos?.Summary.Length > 0 ? "video" :
+            turn.ImageDataUrls.Count > 0 ? "images" : context.Posts?.Count > 0 || context.QuotedPosts?.Count > 0 ? "post" : "conversation";
+
+        string? brief = null;
+        if (turn.Text.Length > question.Length + 256 || _inspections.Count > 0 || kind is "images" or "video" or "post")
+        {
+            var labels = turn.Text.Split('\n').Where(IsMediaLabel).Take(20)
+                .Select(line => SessionMemory.Excerpt(line, 240));
+            var user = PrepareUserTurn(question, null, new(AuthorName: context.AuthorName, QuotedAuthor: context.QuotedAuthor));
+            var compact = user.Text + "\n" + string.Join('\n', labels);
+            if (compact.Length < turn.Text.Length)
+            {
+                brief = ChatInputBudget.LimitText(compact);
+            }
+        }
+
+        var trace = new TurnTrace(_time, kind, [.. sources.Distinct().Take(SessionMemory.MaxSources)], channels, brief);
+        return turn with { Trace = trace };
+    }
+
+    private static bool IsMediaLabel(string line) =>
+        line.StartsWith("[files:", StringComparison.Ordinal) || line.StartsWith("[quoted files:", StringComparison.Ordinal) ||
+        line.StartsWith("[images:", StringComparison.Ordinal) || line.StartsWith("[quoted images:", StringComparison.Ordinal) ||
+        line.StartsWith("[duration:", StringComparison.Ordinal) || line.StartsWith("[music match ", StringComparison.Ordinal) ||
+        line.StartsWith("[tile ", StringComparison.Ordinal) || line.StartsWith("[source:", StringComparison.Ordinal) ||
+        line.StartsWith("[video:", StringComparison.Ordinal) || line.StartsWith("[quoted video:", StringComparison.Ordinal) ||
+        line.StartsWith("[post:", StringComparison.Ordinal) || line.StartsWith("[quoted post:", StringComparison.Ordinal) ||
+        line.StartsWith("[url:", StringComparison.Ordinal) || line.StartsWith("[quoted url:", StringComparison.Ordinal);
+}

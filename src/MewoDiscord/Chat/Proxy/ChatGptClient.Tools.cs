@@ -15,7 +15,9 @@ public static partial class ChatGptClient
     internal static async Task<ProxyResponse> PostWithInspectionAsync(
         string path, string json, ChatTools? tools, Func<string, Task<ProxyResponse>>? send = null)
     {
-        send ??= body => PostJsonAsync(path, body);
+        var transport = send;
+        send = body => tools?.CanSend == false ? Task.FromResult(new ProxyResponse(null))
+            : transport?.Invoke(body) ?? PostJsonAsync(path, body, cancellationToken: tools?.Job.Token ?? default);
         var responses = path == ResponsesPath;
         if (tools == null || !tools.Available().Any())
         {
@@ -68,15 +70,44 @@ public static partial class ChatGptClient
         return await send(request.ToJsonString());
     }
 
+    private const string NoParameters = """{"type":"object","properties":{},"additionalProperties":false}""";
+
+    internal static IEnumerable<string> ToolNames => _chatTools.Keys;
+
+    internal static (string Description, string Schema)? ToolHelp(string name) =>
+        _chatTools.TryGetValue(name, out var help) ? help : null;
+
     private static readonly Dictionary<string, (string Description, string Schema)> _chatTools = new()
     {
+        ["get_capabilities"] = ("List supported and currently enabled tools. Pass group=channels to enable permitted channel tools for this turn.",
+            """{"type":"object","properties":{"group":{"type":"string","enum":["channels"]}},"additionalProperties":false}"""),
+        ["get_help"] = ("Look up one tool by name. Enables its group when possible.",
+            """{"type":"object","properties":{"tool":{"type":"string"}},"required":["tool"]}"""),
+        ["get_environment"] = ("Current Discord context, clock and active media. No message reads.", NoParameters),
+        ["get_limits"] = ("Remaining turn budgets and report limits.", NoParameters),
+        ["get_channel_info"] = ("Check access without reading messages. Omit channel for this channel.",
+            """{"type":"object","properties":{"channel":{"type":"string"}},"additionalProperties":false}"""),
+        ["get_recent_operations"] = ("Recent actions, outcomes and error codes in this session.", NoParameters),
+        ["get_operation_status"] = ("Look up an operation by ID. Omit id for the last operation.",
+            """{"type":"object","properties":{"id":{"type":"integer"}},"additionalProperties":false}"""),
+        ["get_session_summary"] = ("Overview of session memory and recent topics.", NoParameters),
+        ["search_memory"] = ("Search this session's saved observations and episodes. Use keywords, a name or message ID.",
+            """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"""),
+        ["recall_event"] = ("Retrieve a memory event with its source message IDs.",
+            """{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}"""),
+        ["reopen_source"] = ("Refresh one recorded message in this channel by event id and message string ID. Use inspect_images or open_video for its files.",
+            """{"type":"object","properties":{"id":{"type":"integer"},"message":{"type":"string"}},"required":["id","message"]}"""),
         ["list_channels"] = ("List only channels eligible for this audience. No message reads. Use for preview, names and channel IDs.",
             """{"type":"object","properties":{},"additionalProperties":false}"""),
         ["read_channel"] = ("Read text from one eligible channel by string ID. Uses the requested period or up to 20 recent messages in this session.",
             """{"type":"object","properties":{"channel":{"type":"string"}},"required":["channel"]}"""),
         ["summarize_channels"] = ("Get independent digests for the requested period in all eligible channels. Omit ids for all, otherwise select exact IDs from list_channels. One call.",
             """{"type":"object","properties":{"ids":{"type":"array","maxItems":20,"items":{"type":"string"}}}}"""),
-        ["read_period"] = ("Read the explicit time interval shown in the current request, including earlier channel messages before this chat session. One call fetches all pages within budget.",
+        ["summarize_period"] = ("Summarize the full requested period in this channel, including busy channels. Uses the user's exact question.",
+            """{"type":"object","properties":{},"additionalProperties":false}"""),
+        ["channel_stats"] = ("Count messages, unique authors and files, rank authors. Defaults to this channel or explicitly requested channels. Pass ids from list_channels to select others.",
+            """{"type":"object","properties":{"ids":{"type":"array","maxItems":20,"items":{"type":"string"}}}}"""),
+        ["read_period"] = ("Read the explicit time interval shown in the current request, including earlier channel messages before this chat session. Limited recent excerpts for detail only. For a recap use summarize_period.",
             """{"type":"object","properties":{},"additionalProperties":false}"""),
         ["read_history"] = ("Read the next older page of this Discord channel before the question, up to 20 messages, newest page first. Call again for older pages.",
             """{"type":"object","properties":{}}"""),

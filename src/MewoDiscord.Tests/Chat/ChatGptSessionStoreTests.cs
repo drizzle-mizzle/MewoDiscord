@@ -1,4 +1,6 @@
 using MewoDiscord.Chat;
+using MewoDiscord.Chat.History;
+using MewoDiscord.Chat.Memory;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
 using MewoDiscord.Media.Analysis;
@@ -38,6 +40,76 @@ public class ChatGptSessionStoreTests : IDisposable
         }
 
         GC.SuppressFinalize(this);
+    }
+
+    [Fact]
+    public async Task ФоновоеСжатиеПроверяетДоступДоИПослеОтветаИНеБлокируетНовыйХод()
+    {
+        var entry = ChatGptSessionStore.Create(1, 2, 100);
+        var trace = new TurnTrace(DateTimeOffset.UnixEpoch, "conversation", [120], [44]);
+        for (var i = 0; i < 12; i++)
+        {
+            entry.Runtime.Commit(new("user", $"вопрос-{i}", [], Trace: trace), new("тема дня", []), 130);
+        }
+
+        ChatGptSessionStore.Rebind(entry, 130);
+        var batch = Assert.IsType<CompactionBatch>(MemoryCompactor.Plan(entry.Runtime, ChannelClock.At(trace.At)));
+        await MemoryCompactor.RunAsync(entry, batch, () => false,
+            (_, _) => throw new InvalidOperationException(), CancellationToken.None);
+        var allowed = true;
+        const string Summary = """{"Summary":"новая тема","Open":false}""";
+        await MemoryCompactor.RunAsync(entry, batch, () => allowed, (_, _) =>
+        {
+            allowed = false;
+            return Task.FromResult(Summary);
+        }, CancellationToken.None);
+        Assert.Equal(24, entry.Runtime.History.Count);
+        await MemoryCompactor.RunAsync(entry, batch, () => true, async (_, token) =>
+        {
+            Assert.True(await entry.Lock.WaitAsync(0, token));
+            try
+            {
+                entry.Runtime.Commit(new("user", "новый вопрос", [], Trace: trace), new("новый ответ", []), 140);
+                ChatGptSessionStore.Rebind(entry, 140);
+            }
+            finally
+            {
+                entry.Lock.Release();
+            }
+
+            return Summary;
+        }, CancellationToken.None);
+        ChatGptSessionStore.Load();
+        var loaded = ChatGptSessionStore.FindInChannel(1, 2, 140)!;
+        Assert.Equal(26, loaded.Runtime.TotalTurns);
+        Assert.Equal("новый ответ", loaded.Runtime.History[^1].Text);
+        var episode = Assert.Single(loaded.Runtime.Memory.Events, item => item.Kind == "episode");
+        Assert.Equal([44UL], episode.Channels);
+        Assert.Equal("новая тема", episode.Text);
+        await MemoryCompactor.RunAsync(entry, batch, () => true, (_, _) => throw new InvalidOperationException(), CancellationToken.None);
+    }
+
+    [Fact]
+    public void ПерезапускСохраняетПамятьЖурналИОграниченияДоступаБезСменыПривязки()
+    {
+        var entry = ChatGptSessionStore.Create(1, 2, 100);
+        var trace = new TurnTrace(DateTimeOffset.UnixEpoch, "generated_image", [120], [44]);
+        entry.Runtime.Commit(new("user", "сделай картинку", [], Trace: trace),
+            new("результат", [new(_pngBytes, "image/png", null)]), 130);
+        ChatGptSessionStore.Rebind(entry, 130);
+        entry.Runtime.Memory.Record(DateTimeOffset.UnixEpoch, "read_channel", "error", "channel_unavailable");
+        ChatGptSessionStore.SaveMemory(entry);
+        ChatGptSessionStore.Load();
+        Assert.False(ChatGptSessionStore.IsCurrent(entry));
+        var loaded = ChatGptSessionStore.FindInChannel(1, 2, 130)!;
+        Assert.True(ChatGptSessionStore.IsCurrent(loaded));
+        Assert.Equal(entry.UpdatedAtUtc, loaded.UpdatedAtUtc);
+        var item = Assert.Single(loaded.Runtime.Memory.Events);
+        Assert.Equal([130UL, 120UL], item.Sources);
+        Assert.Equal([44UL], item.Channels);
+        Assert.Equal([44UL], loaded.Runtime.ImageChannels);
+        Assert.All(loaded.Runtime.History, turn => Assert.Equal(item.Id, turn.Trace!.EventId));
+        Assert.Equal("channel_unavailable", Assert.Single(loaded.Runtime.Memory.Operations).Code);
     }
 
     [Fact]

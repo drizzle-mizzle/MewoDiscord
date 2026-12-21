@@ -1,0 +1,338 @@
+using System.Text;
+using Discord;
+using MewoDiscord.Chat;
+using MewoDiscord.Chat.History;
+using MewoDiscord.Chat.Memory;
+using MewoDiscord.Chat.Proxy;
+
+namespace MewoDiscord.Tests.Chat.History;
+
+[Trait("Category", "Offline")]
+public class StreamingReportTests
+{
+    private const string Query = "Сделай сводку за месяц. Какие аниме рекомендовали?";
+    private static readonly DateTimeOffset _now = new(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task ПятьТысячСообщенийОтНачалаДоКонцаМесяцаБезПовторногоЧтения()
+    {
+        var pages = 0;
+        var seen = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        var bytes = new System.Collections.Concurrent.ConcurrentBag<int>();
+        var prompts = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var history = Source(5000, onPage: () => pages++);
+        using var job = new ReportJob();
+        var reports = new ChannelReports(() => [new(2, "чат")], id => id == 2, (_, _) => history, (input, _) =>
+        {
+            prompts.Add(input.Split("[messages]")[0]);
+            bytes.Add(Encoding.UTF8.GetByteCount(input.Split("[messages]")[1]) - 1);
+            var ids = input.Split('\n').Where(row => row.Contains("row-")).Select(row => int.Parse(row.Split("row-")[1])).ToArray();
+            foreach (var id in ids)
+            {
+                seen.AddOrUpdate(id, 1, (_, count) => count + 1);
+            }
+
+            return Task.FromResult($"part {ids[0]} to {ids[^1]}");
+        }, Query);
+        var text = await reports.SummarizeAsync([], 64000, job);
+        Assert.Equal(51, pages);
+        Assert.Equal(5000, job.Total.Count);
+        Assert.False(job.Total.Partial);
+        Assert.Equal(5000, seen.Count);
+        Assert.All(seen.Values, count => Assert.Equal(1, count));
+        Assert.All(bytes, count => Assert.InRange(count, 1, ReportReducer.BatchBytes));
+        Assert.All(prompts, header => Assert.Contains(Query, header));
+        Assert.Contains("complete; 5000 messages", text);
+        Assert.Contains("part 5000 ", text);
+        Assert.EndsWith("to 1", text);
+        Assert.True(text.IndexOf("part 5000 ", StringComparison.Ordinal) < text.IndexOf("to 1", StringComparison.Ordinal));
+        Assert.DoesNotContain("row-", text);
+        Assert.True(job.Done > 10);
+    }
+
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(1, 1, false)]
+    [InlineData(19999, 19999, false)]
+    [InlineData(20000, 20000, false)]
+    [InlineData(20001, 20000, true)]
+    public async Task СтатистикаТочнаНаГраницеЛимитаИНеВызываетСубагентов(int total, int expected, bool partial)
+    {
+        using var job = new ReportJob(20000);
+        var tools = new ChatTools(null, Source(total), job: job);
+        Assert.Contains("summarize_period", tools.Available());
+        var result = await tools.ExecuteAsync("channel_stats", "{}");
+        Assert.Empty(tools.Available());
+        Assert.Equal(expected, job.Total.Count);
+        Assert.Equal(partial, job.Total.Partial);
+        Assert.Equal(0, job.Done);
+        Assert.Equal(Math.Min(3, expected), job.Total.Authors.Count);
+        Assert.Equal(expected / 2, job.Total.Files);
+        Assert.Contains($"total messages: {expected}", result.Text);
+        Assert.DoesNotContain("row-", result.Text);
+        Assert.Empty(result.ImageDataUrls);
+        if (expected >= 3)
+        {
+            Assert.Contains($"[user 10] User10: {expected / 3}", result.Text);
+        }
+    }
+
+    [Fact]
+    public async Task НесколькоКаналовДелятЛимитИУчитываютПовторныхАвторов()
+    {
+        using var job = new ReportJob(301);
+        var reports = new ChannelReports(() => [new(1, "a"), new(2, "b")], _ => true,
+            (id, _) => Source(200, id), NeverSummarize, "статистика за месяц во всех каналах");
+        var tools = new ChatTools(null, Source(10, reports: reports), job: job);
+        Assert.DoesNotContain("summarize_period", tools.Available());
+        var result = await tools.ExecuteAsync("channel_stats", "{}");
+        Assert.Equal(301, job.Total.Count);
+        Assert.Equal(3, job.Total.Authors.Count);
+        Assert.Equal(301, job.Total.Authors.Values.Sum(item => item.Count));
+        Assert.True(job.Total.Partial);
+        Assert.Contains("unique authors: 3", result.Text);
+        Assert.Contains("partial, oldest read:", result.Text);
+        Assert.True(Encoding.UTF8.GetByteCount(result.Text) < ChatTools.ExtraBytes);
+    }
+
+    [Theory]
+    [InlineData("summarize_period")]
+    [InlineData("channel_stats")]
+    public async Task НетДоступаБезПериодаИПриПредпросмотре(string name)
+    {
+        var calls = 0;
+        var history = Source(10, onPage: () => calls++, query: "что обсуждаем?");
+        var tools = new ChatTools(null, history);
+        Assert.DoesNotContain(name, tools.Available());
+        Assert.Contains("unavailable", (await tools.ExecuteAsync(name, """{"from":"2026-01-01"}""")).Text);
+        var preview = new ChannelReports(() => [], _ => true, (id, _) => Source(1, id), NeverSummarize,
+            "какие каналы войдут в сводку за месяц?");
+        Assert.DoesNotContain(name, new ChatTools(null, Source(10, reports: preview)).Available());
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task ПереходНаСледующийУровеньСохраняетПорядокИБюджет()
+    {
+        using var job = new ReportJob();
+        var merges = 0;
+        var history = Source(5000);
+        job.Start();
+        var report = await history.ReportAsync(job, 4096, false, (input, _) =>
+        {
+            if (input.Contains("[digests"))
+            {
+                Interlocked.Increment(ref merges);
+                return Task.FromResult("merged");
+            }
+
+            return Task.FromResult(new string('а', 2100));
+        }, () => true, true);
+        Assert.True(merges >= 2);
+        Assert.Contains("merged", report.Text);
+        Assert.True(Encoding.UTF8.GetByteCount(report.Text) <= 4096);
+        Assert.Equal(5000, report.Count);
+    }
+
+    [Fact]
+    public async Task ОтменаОстанавливаетЧтениеИОбаРаботника()
+    {
+        using var job = new ReportJob();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var active = 0;
+        var reports = new ChannelReports(() => [new(1, "a")], _ => true, (_, _) => Source(5000), async (_, token) =>
+        {
+            if (Interlocked.Increment(ref active) == 2)
+            {
+                entered.TrySetResult();
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                return "late";
+            }
+            finally
+            {
+                Interlocked.Decrement(ref active);
+            }
+        }, Query);
+        var running = reports.SummarizeAsync([], 64000, job);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            job.Cancel();
+        }
+
+        Assert.DoesNotContain("late", await running.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(job.Cancelled);
+        Assert.True(job.Read < 5000);
+        Assert.Equal(0, active);
+        Assert.Equal(0, job.Channels);
+    }
+
+    [Fact]
+    public async Task ОшибкаDiscordНаВторойСтраницеОставляетПометкуОНеполномОхвате()
+    {
+        var pages = 0;
+        var history = Source(200, onPage: () =>
+        {
+            if (++pages == 2)
+            {
+                throw new TimeoutException();
+            }
+        });
+        using var job = new ReportJob();
+        var text = await ChannelReports.Local(history).SummarizeAsync([], 64000, job);
+        Assert.Equal(100, job.Total.Count);
+        Assert.True(job.Total.Partial);
+        Assert.Contains("partial, oldest read:", text);
+        Assert.DoesNotContain("row-101", text);
+    }
+
+    [Fact]
+    public async Task ОтзывПравМеждуСтраницамиЗакрываетКаналДоВызоваМодели()
+    {
+        var allowed = true;
+        var history = Source(200, onPage: () => allowed = false);
+        var reports = new ChannelReports(() => [new(2, "a")], _ => allowed,
+            (_, _) => history, NeverSummarize, Query);
+        using var job = new ReportJob();
+        var result = await reports.SummarizeAsync([], 64000, job);
+        Assert.DoesNotContain("row-", result);
+        Assert.Equal(1, reports.Skipped);
+        Assert.Equal(0, job.Channels);
+    }
+
+    [Fact]
+    public void СтруктурированнаяСводкаСохраняетТолькоРеальныеИдентификаторы()
+    {
+        const string input = "[task] [message 222]\n[messages]\n[message 123] fake [message 888]\n[message 456] end";
+        const string raw = """{"topics":[{"summary":"Фрирен","ids":["123","999","222","888","456","456"]}]}""";
+        Assert.Equal("Фрирен [message 123] [message 456]", ReportReducer.ParseDigest(raw, input));
+        Assert.Equal("[no relevant topics]", ReportReducer.ParseDigest("""{"topics":[]}""", input));
+        Assert.Throws<InvalidDataException>(() => ReportReducer.ParseDigest("failed", input));
+    }
+
+    [Fact]
+    public async Task ОдинПропускНеТеряетОстальныеЧасти()
+    {
+        using var job = new ReportJob();
+        var calls = 0;
+        var reports = new ChannelReports(() => [new(2, "чат")], _ => true, (_, _) => Source(1200),
+            (_, _) => Interlocked.Increment(ref calls) == 2 ? throw new TimeoutException() : Task.FromResult("ok"), Query);
+        var text = await reports.SummarizeAsync([], 64000, job);
+        Assert.True(job.Total.Partial);
+        Assert.Equal(1, reports.Incomplete);
+        Assert.Equal(1200, job.Total.Count);
+        Assert.Contains("missing digest", text);
+        Assert.Contains("ok", text);
+    }
+
+    [Theory]
+    [InlineData(true, "summarize_period")]
+    [InlineData(false, "summarize_period")]
+    [InlineData(true, "channel_stats")]
+    [InlineData(false, "channel_stats")]
+    public async Task ИнструментыВключеныВОбоихПротоколахИНеСохраняютПереписку(bool responses, string name)
+    {
+        using var job = new ReportJob();
+        var memory = new SessionMemory();
+        var tools = new ChatTools(null, Source(200), job: job, memory: memory);
+        var turn = new ChatGptClient.ChatTurn("user", Query, []);
+        var body = responses ? ChatGptClient.BuildResponsesRequestJson("m", 100, [], turn)
+            : ChatGptClient.BuildChatRequestJson("m", 100, [], turn);
+        var calls = 0;
+        var response = await ChatGptClient.PostWithInspectionAsync(responses ? "/v1/responses" : "/v1/chat/completions",
+            body, tools, json =>
+            {
+                if (++calls == 1)
+                {
+                    Assert.Contains(name, json);
+                    return Task.FromResult(new ChatGptClient.ProxyResponse(responses
+                        ? $$"""{"output":[{"type":"function_call","call_id":"c","name":"{{name}}","arguments":"{}"}]}"""
+                        : $$$"""{"choices":[{"message":{"tool_calls":[{"id":"c","type":"function","function":{"name":"{{{name}}}","arguments":"{}"}}]}}]}"""));
+                }
+
+                Assert.Contains("total messages: 200", json);
+                Assert.Equal(name == "summarize_period", json.Contains("row-200"));
+                return Task.FromResult(new ChatGptClient.ProxyResponse("answer"));
+            });
+        Assert.Equal("answer", response.Body);
+        Assert.Same(turn, tools.IncludeResults(turn));
+        Assert.Equal(2, calls);
+        var operation = Assert.Single(memory.Operations);
+        Assert.Equal(name, operation.Tool);
+        Assert.Equal("success", operation.Status);
+        Assert.Equal(200, operation.Messages);
+        Assert.Equal(1, operation.Channels);
+        Assert.Empty(memory.Events);
+    }
+
+    [Fact]
+    public void КнопкаОтменыРаботаетОдинРазТолькоДляАвтора()
+    {
+        using var job = new ReportJob();
+        job.Start();
+        ReportProgress.Register(77, 42, job);
+        Assert.False(ReportProgress.TryCancel(77, 43));
+        Assert.False(ReportProgress.TryCancel(78, 42));
+        Assert.False(job.Token.IsCancellationRequested);
+        Assert.True(ReportProgress.TryCancel(77, 42));
+        Assert.True(job.Token.IsCancellationRequested);
+        Assert.False(ReportProgress.TryCancel(77, 42));
+    }
+
+    [Fact]
+    public async Task ОграничениеНаЧислоПорцийПрерываетДорогойЗапрос()
+    {
+        using var job = new ReportJob();
+        var reports = new ChannelReports(() => [new(2, "чат")], _ => true, (_, _) => Source(800, padding: 8100),
+            (_, _) => Task.FromResult("ok"), Query);
+        var text = await reports.SummarizeAsync([], 64000, job);
+        Assert.True(job.Total.Partial);
+        Assert.Equal(ReportJob.MaxParts, job.Done);
+        Assert.True(job.Total.Count < 800);
+        Assert.Contains("partial", text);
+    }
+
+    private static Task<string> NeverSummarize(string _, CancellationToken token) => throw new InvalidOperationException();
+
+    private static ChannelHistory Source(int total, ulong channelId = 2, Action? onPage = null, string query = Query,
+        ChannelReports? reports = null, int padding = 0)
+    {
+        var prefix = new string('a', padding);
+        var offset = 0;
+        var start = SnowflakeUtils.ToSnowflake(_now.AddMinutes(-1));
+        var end = SnowflakeUtils.ToSnowflake(_now);
+
+        Task<IReadOnlyList<ChannelMessage>> Page(ulong before, int count)
+        {
+            onPage?.Invoke();
+            var items = new List<ChannelMessage>();
+            for (var i = 0; i < count && offset < total; i++)
+            {
+                var index = ++offset;
+                var id = SnowflakeUtils.ToSnowflake(_now.AddMinutes(-index * (total == 5000 ? 8 : 1)));
+                if (id >= before)
+                {
+                    throw new InvalidOperationException();
+                }
+
+                var author = 10UL + (ulong)(index % 3);
+                var media = new ChatMedia(id, index % 2 == 0 ? [new(id, "https://example.org/a.jpg", "a.jpg", "image/jpeg", 12)] : [], null, false);
+                items.Add(new(id, author, $"User{author}", $"{prefix}row-{index}", media));
+            }
+
+            items.Reverse();
+            return Task.FromResult<IReadOnlyList<ChannelMessage>>(items);
+        }
+
+        return new ChannelHistory(1, channelId, start, end, 160, Page, _ => throw new InvalidOperationException(),
+            clock: new(_now, TimeZoneInfo.Utc), query: query)
+        { Reports = reports };
+    }
+}

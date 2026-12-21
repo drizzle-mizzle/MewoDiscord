@@ -121,7 +121,7 @@ public class ChannelReportTests
         var reports = new ChannelReports(() => [new(7, "консоль"), new(source, "😺чятик")],
             id => id == source && audience.CanRead(reader => new ChannelPermissions(viewChannel: true, readMessageHistory: reader != 4)),
             (id, _) => History(id, 1, query: query, posted: _now.AddDays(-5)),
-            (text, _) => Task.FromResult(text.Contains($"data-{source}") ? "digest" : "missing"), query);
+            NeverSummarize, query);
 
         Assert.True(reports.Explicit);
         Assert.False(reports.SummaryBlocked);
@@ -130,7 +130,8 @@ public class ChannelReportTests
         Assert.DoesNotContain("read_period", tools.Available());
         var args = tool == "read_channel" ? $$"""{"channel":"{{argument}}"}""" : $$"""{"ids":["{{argument}}"]}""";
         var result = await tools.ExecuteAsync(tool, args);
-        Assert.Contains(tool == "read_channel" ? $"data-{source}" : "digest", result.Text);
+        Assert.Contains($"data-{source}", result.Text);
+        Assert.Equal(0, tools.Job.Done);
     }
 
     [Fact]
@@ -194,11 +195,11 @@ public class ChannelReportTests
             id == 3 ? throw new TimeoutException() : History(id, id == 1 ? 10 : 1, limit: 3),
             (_, _) => Task.FromResult("ok"), Query);
         var result = await reports.SummarizeAsync([], 64000);
-        Assert.Contains("<#1>, 3 messages, partial", result);
-        Assert.Contains("<#2>, 1 messages, complete", result);
+        Assert.Contains("<#1>, complete; 10 messages", result);
+        Assert.Contains("<#2>, complete; 1 messages", result);
         Assert.DoesNotContain("<#3>", result);
         Assert.Equal(1, reports.Skipped);
-        Assert.Equal(1, reports.Incomplete);
+        Assert.Equal(0, reports.Incomplete);
     }
 
     [Fact]
@@ -234,6 +235,83 @@ public class ChannelReportTests
         Assert.Contains("unavailable", await reports.SummarizeAsync([], 64000));
         Assert.Equal(ChannelReports.MaxChannels, opened);
         Assert.Equal(30 - ChannelReports.MaxChannels, reports.Skipped);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ПрямаяСводкаПослеНовойСессииЧитаетУпоминаниеДоПервогоЗапросаМодели(bool responses)
+    {
+        const ulong source = 1234567890123456789;
+        const string query = "<@123456789012345678> ну-ка сделай сводку канала <#1234567890123456789> за месяц";
+        var opened = new List<ulong>();
+        var reports = new ChannelReports(() => [new(2, "консоль"), new(source, "😺чятик")], _ => true,
+            (id, _) =>
+            {
+                opened.Add(id);
+                return History(id, 2, query: query, posted: _now.AddDays(-12));
+            }, NeverSummarize, query);
+        using var job = new ReportJob();
+        var local = new ChannelHistory(1, 2, SnowflakeUtils.ToSnowflake(_now.AddSeconds(-5)),
+            SnowflakeUtils.ToSnowflake(_now), 160, (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException(), clock: new(_now, TimeZoneInfo.Utc), query: query)
+        { Reports = reports };
+        var tools = new ChatTools(null, local, job: job);
+        var turn = new ChatTurn("user", query, []);
+        var prepared = await tools.PrepareAsync([turn]);
+        Assert.NotNull(prepared);
+        Assert.Equal(source, Assert.Single(opened));
+        Assert.Equal(2, job.Total.Count);
+        Assert.Empty(tools.Available());
+        var input = Assert.Single(prepared);
+        var body = responses ? BuildResponsesRequestJson("m", 100, [], input) : BuildChatRequestJson("m", 100, [], input);
+        var sent = 0;
+        var result = await PostWithInspectionAsync(responses ? "/v1/responses" : "/v1/chat/completions", body,
+            tools, json =>
+            {
+                sent++;
+                Assert.Contains($"data-{source}", json);
+                Assert.Contains("channel reports: 1", json);
+                Assert.DoesNotContain("summarize_channels", json);
+                return Task.FromResult(new ProxyResponse("answer"));
+            });
+        Assert.Equal("answer", result.Body);
+        Assert.Equal(1, sent);
+        Assert.Equal(input.Text, Assert.Single(tools.WithResults([turn])).Text);
+        Assert.Single(opened);
+        Assert.DoesNotContain("data-", tools.IncludeResults(turn).Text);
+    }
+
+    [Theory]
+    [InlineData("Почему не получилось?")]
+    [InlineData("Почему не получилась сводка канала <#2> за месяц?")]
+    [InlineData("Какие каналы войдут в сводку за месяц, включая <#2>?")]
+    [InlineData("Не делай сводку <#2> за месяц")]
+    [InlineData("Сделай сводку канала <#2>")]
+    [InlineData("Сделай сводку за месяц в этом канале")]
+    public async Task УточненияИНеоднозначныеЗапросыНеНачинаютЧтениеСами(string query)
+    {
+        var reports = new ChannelReports(() => Channels(2), _ => true, NeverOpen, NeverSummarize, query);
+        var turn = new ChatTurn("user", query, []);
+        var tools = Tools(reports, query);
+        Assert.Same(turn, Assert.Single((await tools.PrepareAsync([turn]))!));
+        Assert.False(tools.Job.Started);
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("denied")]
+    [InlineData("network")]
+    public async Task ПриПроблемахИлиПустойИсторииМодельНеПридумываетПричину(string scenario)
+    {
+        const string query = "Сделай сводку канала <#2> за месяц";
+        var reports = new ChannelReports(() => Channels(2), _ => scenario != "denied",
+            (id, _) => scenario == "empty" ? History(id, 0, query: query) : throw new TimeoutException(), NeverSummarize, query);
+        var tools = Tools(reports, query);
+        Assert.Null(await tools.PrepareAsync([new ChatTurn("user", query, [])]));
+        Assert.Equal(scenario == "empty", tools.EmptyReport);
+        Assert.Equal(scenario == "denied", tools.Job.AccessDenied);
+        Assert.Equal(scenario == "network", tools.Job.Started && !tools.Job.AccessDenied && tools.Job.Channels == 0);
     }
 
     private static ChatTools Tools(ChannelReports reports, string query = Query) => new(null,

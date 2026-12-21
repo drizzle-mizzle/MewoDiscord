@@ -166,7 +166,7 @@ public class ChannelHistoryTests
         Assert.Equal("answer", response.Body);
         Assert.Equal(2, pages);
         Assert.Same(turn, tools.IncludeResults(turn));
-        var retry = tools.ForRetry([turn]);
+        var retry = tools.WithResults([turn]);
         Assert.Contains("item-12", Assert.Single(retry).Text);
     }
 
@@ -180,7 +180,7 @@ public class ChannelHistoryTests
         var selected = ChatInputBudget.SelectTurns([old], turn, "data:image/jpeg;base64,AQ==", tools.Reserve);
         tools.Start(selected);
         await tools.ExecuteAsync("read_history", "{}");
-        var retry = tools.ForRetry(selected);
+        var retry = tools.WithResults(selected);
         Assert.Same(selected[0], retry[0]);
         Assert.Equal(selected[1].ImageDataUrls, retry[1].ImageDataUrls);
         Assert.Contains("item-31", retry[1].Text);

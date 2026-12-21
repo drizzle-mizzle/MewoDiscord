@@ -16,6 +16,10 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
 
     internal VideoContext? Current { get; private set; } = previous;
 
+    internal bool SkippedFrames { get; private set; }
+
+    internal bool? MusicFound { get; private set; }
+
     internal string Summary => string.Join('\n', _notes);
 
     internal ChatGptClient.ChatTurn? Inspection { get; private set; }
@@ -183,6 +187,7 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
         var index = VideoTimeParser.Index(query);
         if (index < 0 || index >= Current.Sources.Length)
         {
+            SkippedFrames = true;
             _notes.Add("[video: requested number unavailable]");
             return;
         }
@@ -219,6 +224,7 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
         if (item == null || !musicOnly && budget.Available(true) == 0)
         {
             BotLogger.Warning("Чат: видео {MessageId} пропущено ({Reason})", source.MessageId, item == null ? "источник недоступен" : "лимит изображений");
+            SkippedFrames = true;
             _notes.Add(header + (item == null ? "\n[skipped: original attachment unavailable]" : "\n[skipped: image limit]"));
             return;
         }
@@ -246,9 +252,13 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
             files.Add(new(name, view.Image, "image/jpeg", source.Quoted));
             header.Append($"\n[view: {name}]");
         }
-        else if (view.Image != null)
+        else
         {
-            header.Append("\n[skipped: image limit]");
+            SkippedFrames = true;
+            if (view.Image != null)
+            {
+                header.Append("\n[skipped: image limit]");
+            }
         }
 
         if (view.Image == null)
@@ -274,6 +284,7 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
 
         _musicChecked = true;
         var track = await (music ?? MusicRecognizer.Shared).IdentifyAsync(sample);
+        MusicFound = track != null;
         return track == null ? string.Empty :
             $"\n[music match {VideoStoryboard.Time(sample.Start)}–{VideoStoryboard.Time(sample.End)}: {track}]";
     }

@@ -18,6 +18,13 @@ internal sealed class ReportChannels(SocketGuild guild, IGuildUser viewer, ulong
 
     internal bool Ready => Capture() != null;
 
+    // Один снимок аудитории на проверку набора каналов. Между запросами его не переиспользуем.
+    internal Func<ulong, bool> SnapshotAccess()
+    {
+        var audience = Capture();
+        return id => audience != null && guild.GetChannel(id) is SocketTextChannel channel && Allowed(channel, audience);
+    }
+
     internal bool Allowed(ulong id) =>
         guild.GetChannel(id) is SocketTextChannel channel && Capture() is { } audience && Allowed(channel, audience);
 

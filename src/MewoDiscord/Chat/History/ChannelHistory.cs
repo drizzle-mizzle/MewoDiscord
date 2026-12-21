@@ -27,6 +27,14 @@ internal sealed partial class ChannelHistory(
     private int _sheets = 2;
 
     internal ChannelReports? Reports { get; init; }
+    internal ChannelReports? Directory { get; init; }
+    internal HashSet<ulong> Sources { get; } = [];
+    internal ulong? QuotedId { get; init; }
+    internal ulong GuildId => guildId;
+    internal int Remaining => _remaining;
+    internal int Lookups => _lookups;
+    internal int ImageSlots => _images;
+    internal int Sheets => _sheets;
 
     internal ChannelClock? Clock => clock;
 
@@ -35,6 +43,14 @@ internal sealed partial class ChannelHistory(
     internal bool More => !_end && _remaining > 0 && _before > start;
 
     internal bool CanInspect => _images > 0 && _sheets > 0 && _downloads.Remaining > 0;
+
+    private static Func<bool> LocalAccess(SocketGuild guild, IGuildUser viewer, ulong target)
+    {
+        bool HasHistory(IGuildUser user) => ChatGptSessionVisibility.ResolveAccess(guild, user, target)
+            is { Permissions: { ViewChannel: true, ReadMessageHistory: true } };
+
+        return () => HasHistory(guild.GetUser(viewer.Id) ?? viewer) && HasHistory(guild.CurrentUser);
+    }
 
     internal static async Task<ChannelHistory?> CreateAsync(SocketUserMessage request, SocketGuild guild,
         DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry session)
@@ -68,14 +84,25 @@ internal sealed partial class ChannelHistory(
             var options = new RequestOptions { Timeout = 5000, RetryMode = RetryMode.AlwaysFail, CancelToken = token };
             return new ChannelHistory(guild.Id, target, session.StartMessageId, request.Id, count, PageAsync, MessageAsync, activity,
                 clock: clock, query: request.Content)
-            { Reports = crossChannel };
+            {
+                Directory = crossChannel,
+                Reports = ChannelReports.Requested(request.Content) ? crossChannel : null,
+                QuotedId = request.Reference?.MessageId.IsSpecified == true ? request.Reference.MessageId.Value : null,
+                RequesterId = viewer.Id,
+                CheckLocalAccess = LocalAccess(guild, viewer, target)
+            };
 
             async Task<IRestMessageChannel> ChannelAsync()
             {
                 channel ??= await rest.GetChannelAsync(target, options) as RestGuildChannel;
-                if (channel is not IRestMessageChannel messages || channel.Id != target || channel.GuildId != guild.Id || !allowed(channel))
+                if (channel is not IRestMessageChannel messages || channel.Id != target || channel.GuildId != guild.Id)
                 {
                     throw new InvalidOperationException();
+                }
+
+                if (!allowed(channel))
+                {
+                    throw new UnauthorizedAccessException();
                 }
 
                 return messages;
@@ -131,9 +158,15 @@ internal sealed partial class ChannelHistory(
         var rows = new List<string>();
         foreach (var key in ids.Distinct())
         {
-            rows.Add(await FindAsync(key) is { } item
-                ? $"{item.Describe(true, clock)}\n[link: https://discord.com/channels/{guildId}/{channelId}/{item.Id}]"
-                : "[message unavailable]");
+            if (await FindAsync(key) is { } item)
+            {
+                Sources.Add(item.Id);
+                rows.Add($"{item.Describe(true, clock)}\n[link: {LinkPrefix}{channelId}/{item.Id}]");
+            }
+            else
+            {
+                rows.Add("[message unavailable]");
+            }
         }
 
         return string.Join('\n', rows);
@@ -145,6 +178,7 @@ internal sealed partial class ChannelHistory(
             CultureInfo.InvariantCulture, out var index) && index is >= 1 and <= 10 &&
             await FindAsync(id) is { } item && index <= item.Media.Files.Count)
         {
+            Sources.Add(item.Id);
             return (item, index, item.Media.Files[index - 1]);
         }
 
@@ -178,6 +212,25 @@ internal sealed partial class ChannelHistory(
         var cells = sheet.Cells.Select((cell, index) => $"[tile {index + 1}: {cell.MessageId}:{cell.Number}]");
         var caption = $"[image sheet, row-major, {sheet.Columns} columns; only listed files loaded]\n" + string.Join('\n', cells);
         return new("user", caption, [BuildDataUrl("image/jpeg", sheet.Jpeg)]);
+    }
+
+    internal async Task<string?> ReopenAsync(ulong id)
+    {
+        if (id <= start || id >= _current || _lookups <= 0 || CheckLocalAccess?.Invoke() == false)
+        {
+            return null;
+        }
+
+        _lookups--;
+        var fresh = await message(id);
+        _messages[id] = fresh?.Id == id ? fresh : null;
+        if (fresh?.Id != id || CheckLocalAccess?.Invoke() == false)
+        {
+            return null;
+        }
+
+        Sources.Add(id);
+        return $"{fresh.Describe(true, clock)}\n[link: {LinkPrefix}{channelId}/{id}]";
     }
 
     private async Task<ChannelMessage?> FindAsync(string key)

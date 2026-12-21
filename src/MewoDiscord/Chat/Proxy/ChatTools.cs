@@ -1,12 +1,14 @@
 using System.Text;
 using System.Text.Json;
 using MewoDiscord.Chat.History;
+using MewoDiscord.Chat.Memory;
 using MewoDiscord.Infrastructure;
 using static MewoDiscord.Chat.Proxy.ChatGptClient;
 
 namespace MewoDiscord.Chat.Proxy;
 
-internal sealed class ChatTools(VideoTurn? videos, ChannelHistory? history, DateTimeOffset? requestedAt = null)
+internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? history,
+    DateTimeOffset? requestedAt = null, ReportJob? job = null, SessionMemory? memory = null)
 {
     internal const int MaxCalls = 12;
     internal const int ExtraBytes = 64 * 1024;
@@ -17,18 +19,37 @@ internal sealed class ChatTools(VideoTurn? videos, ChannelHistory? history, Date
     private int _calls;
     private int _remaining = ExtraBytes;
 
+    internal ReportJob Job { get; } = job ?? new ReportJob();
+
     internal int Active => (videos?.Current?.Active ?? 0) + 1;
+
+    internal ChannelReports? Reports => _reports;
+
+    internal bool EmptyReport => Job.NoMessages && _reports?.Skipped is null or 0;
 
     internal bool Used => _calls > 0;
 
     internal int Reserve => Available().Any() ? ExtraBytes : 0;
 
-    internal string TimeHint => (history?.Clock ?? ChannelClock.At(requestedAt ?? DateTimeOffset.UtcNow)).Hint;
+    internal string TimeHint => (history?.Clock ?? ChannelClock.At(_time)).Hint;
 
-    internal string? Hint => history?.PeriodHint is { } period ? history.Hint + "\n" + period : history?.Hint;
+    internal string Hint => string.Join('\n', new[]
+    {
+        history?.Hint,
+        history?.PeriodHint is { } period ? $"{period}\n[message links: {history.LinkPrefix}CHANNEL_ID/MESSAGE_ID]" : null,
+        MemoryHint()
+    }.Where(part => !string.IsNullOrEmpty(part)));
 
     internal void Start(IReadOnlyList<ChatTurn> turns)
     {
+        foreach (var turn in turns)
+        {
+            if (turn.Trace != null)
+            {
+                _dependencies.UnionWith(turn.Trace.Channels);
+            }
+        }
+
         _remaining = Math.Min(ExtraBytes, ChatInputBudget.TextLimit - turns.Sum(turn => Encoding.UTF8.GetByteCount(turn.Text)));
         foreach (var url in turns.SelectMany(turn => turn.ImageDataUrls))
         {
@@ -37,14 +58,65 @@ internal sealed class ChatTools(VideoTurn? videos, ChannelHistory? history, Date
         }
     }
 
+    internal async Task<IReadOnlyList<ChatTurn>?> PrepareAsync(IReadOnlyList<ChatTurn> turns)
+    {
+        Start(turns);
+        if (history?.Reports == null || !history.CanReadPeriod || !ChannelReports.IsDirectSummary(history.Query))
+        {
+            return turns;
+        }
+
+        // Упоминания уже ограничивают выборку на стороне бота.
+        if (!Job.Started)
+        {
+            await ExecuteAsync("summarize_channels", "{}");
+            if (!Job.Started)
+            {
+                Job.AccessDenied = true;
+            }
+
+            BotLogger.Information("Чат: сводка по упоминанию, каналов {Channels}, прочитано {Read}, пропущено {Skipped}",
+                Job.Channels, Job.Read, history.Reports.Skipped);
+        }
+
+        return Job.Token.IsCancellationRequested || !Job.CanDeliver || Job.Channels == 0 || EmptyReport
+            ? null : WithResults(turns);
+    }
+
     internal IEnumerable<string> Available()
     {
-        if (_calls >= MaxCalls || _remaining < 2048 || _elapsed.Elapsed >= TimeSpan.FromMinutes(2))
+        if (Job.Started || _calls >= MaxCalls || _remaining < 2048 || _elapsed.Elapsed >= TimeSpan.FromMinutes(2))
         {
             yield break;
         }
 
-        if (history?.Reports is { Ready: true } reports)
+        if (_reports?.PreviewOnly != true)
+        {
+            foreach (var name in _systemTools)
+            {
+                yield return name;
+            }
+        }
+
+        if (_reports is { Explicit: true, Ready: false })
+        {
+            yield break;
+        }
+
+        if (history?.CanReadPeriod == true && _remaining >= 4096)
+        {
+            if (history.Reports?.PreviewOnly != true)
+            {
+                yield return "channel_stats";
+            }
+
+            if (history.Reports?.Explicit != true)
+            {
+                yield return "summarize_period";
+            }
+        }
+
+        if (_reports is { Ready: true } reports)
         {
             if (reports.Ran)
             {
@@ -62,7 +134,7 @@ internal sealed class ChatTools(VideoTurn? videos, ChannelHistory? history, Date
                 yield return "read_channel";
             }
 
-            if (history.CanReadPeriod && _remaining >= 4096)
+            if (history?.CanReadPeriod == true && _remaining >= 4096)
             {
                 yield return "summarize_channels";
             }
@@ -128,12 +200,25 @@ internal sealed class ChatTools(VideoTurn? videos, ChannelHistory? history, Date
             var args = json.RootElement;
             string[] Strings(string key) => [.. args.GetProperty(key).EnumerateArray().Select(value => value.GetString() ?? "")];
 
+            var summary = history?.CanReadPeriod == true && history.Query.Contains("сводк", StringComparison.OrdinalIgnoreCase);
+            var reportBytes = _remaining - 64;
+            var ids = name is "channel_stats" or "summarize_channels" && args.TryGetProperty("ids", out _) ? Strings("ids") : [];
+            async Task<ChatTurn> ReportAsync(ChannelReports reports, string[] ids, bool statistics = false) =>
+                new("user", await reports.SummarizeAsync(ids, reportBytes, Job, statistics), []);
+
             result = name switch
             {
-                "list_channels" => new("user", history!.Reports!.ListChannels(), []),
-                "read_channel" => new("user", await history!.Reports!.ReadAsync(args.GetProperty("channel").GetString() ?? "", _remaining - 64), []),
-                "summarize_channels" => new("user", await history!.Reports!.SummarizeAsync(
-                    args.TryGetProperty("ids", out _) ? Strings("ids") : [], _remaining - 64), []),
+                _ when _systemTools.Contains(name) => await SystemAsync(name, args),
+                "list_channels" => new("user", _reports!.ListChannels(), []),
+                "read_channel" when summary => await ReportAsync(_reports!, [args.GetProperty("channel").GetString() ?? ""]),
+                "read_period" when summary => await ReportAsync(ChannelReports.Local(history!), []),
+                "read_channel" => new("user", await _reports!.ReadAsync(args.GetProperty("channel").GetString() ?? "", _remaining - 64), []),
+                "summarize_channels" when ids.Length == 0 && _reports?.Explicit != true =>
+                    new("user", "[select channel IDs or use summarize_period for this channel]", []),
+                "summarize_channels" => await ReportAsync(_reports!, ids),
+                "summarize_period" => await ReportAsync(ChannelReports.Local(history!), []),
+                "channel_stats" => await ReportAsync(_reports is { } scope && (scope.Explicit || ids.Length != 0)
+                    ? scope : ChannelReports.Local(history!), ids, true),
                 "read_period" => new("user", await history!.ReadPeriodAsync(_remaining - 64), []),
                 "read_history" => new("user", await history!.ReadPageAsync(), []),
                 "read_messages" => new("user", await history!.ReadMessagesAsync(Strings("ids")), []),
@@ -155,6 +240,7 @@ internal sealed class ChatTools(VideoTurn? videos, ChannelHistory? history, Date
         var text = ChatInputBudget.LimitText(result.Text, _remaining - 64);
         _remaining -= Encoding.UTF8.GetByteCount(text) + 64;
         result = result with { Text = text.Length < result.Text.Length ? text + "\n[truncated: context limit]" : text };
+        TrackOperation(name, result, text.Length < result.Text.Length);
         _results.Add(result);
         if (name is "inspect_images" or "open_video" or "inspect_video" or "identify_music")
         {
@@ -165,7 +251,7 @@ internal sealed class ChatTools(VideoTurn? videos, ChannelHistory? history, Date
     }
 
     // Страницы канала нужны только до ответа, включая переход на другой API.
-    internal IReadOnlyList<ChatTurn> ForRetry(IReadOnlyList<ChatTurn> selected) =>
+    internal IReadOnlyList<ChatTurn> WithResults(IReadOnlyList<ChatTurn> selected) =>
         [.. selected.SkipLast(1), _results.Aggregate(selected[^1], WithInspection)];
 
     internal ChatTurn IncludeResults(ChatTurn turn) => _inspections.Aggregate(turn, WithInspection);

@@ -4,6 +4,7 @@ using Discord.Rest;
 using Discord.WebSocket;
 using MewoDiscord.Actions;
 using MewoDiscord.Chat.History;
+using MewoDiscord.Chat.Memory;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
@@ -142,6 +143,16 @@ public static partial class ChatGptSessionHandler
             var budget = new ChatInputBudget();
             using var typing = message.Channel.EnterTypingState();
             var history = guild == null ? null : await ChannelHistory.CreateAsync(message, guild, rest, entry);
+            if (history == null && ChannelReports.IsDirectSummary(message.Content))
+            {
+                var reason = AppConfig.ChatGptSettings.ChannelHistoryLimit == 0
+                    ? BotMessages.ReportDisabled() : BotMessages.ReportHistoryUnavailable();
+                entry.Runtime.Memory.Record(message.Timestamp, "summarize_channels", "error",
+                    AppConfig.ChatGptSettings.ChannelHistoryLimit == 0 ? "history_disabled" : "history_unavailable");
+                await ReportNoticeAsync(message.Channel, message.Id, entry, $"[{DiscordMentions.DisplayNameOf(message.Author)}] {text}", reason);
+                return;
+            }
+
             if (history?.Reports is { PreviewOnly: true } or { Explicit: true, Ready: false })
             {
                 var preview = BuildRequest(message, guild, null, replyToAssistant, current.Posts, text, files);
@@ -259,55 +270,118 @@ public static partial class ChatGptSessionHandler
             turn = turn with { AllowCarryImage = false };
         }
 
-        var tools = new ChatTools(request.Videos, request.History, SnowflakeUtils.FromSnowflake(referenceMessageId));
+        using var job = new ReportJob();
+        await using var progress = new ReportProgress(channel, referenceMessageId, request.History, job);
+        var tools = new ChatTools(request.Videos, request.History, SnowflakeUtils.FromSnowflake(referenceMessageId), job, entry.Runtime.Memory);
+        tools.RecordMedia();
         var reports = request.History?.Reports;
+        Task<IUserMessage?> NoticeAsync(string reason) =>
+            ReportNoticeAsync(channel, referenceMessageId, entry, ChatGptClient.PrepareUserTurn(request.Text, null,
+                new(AuthorName: request.Context.AuthorName)).Text, reason);
+
         if (reports is { Explicit: true, Ready: false })
         {
-            await ReplyAsync(channel, referenceMessageId, BotEmbeds.Warning(BotMessages.ChatGptMembersUnavailable()));
-            return null;
+            tools.RecordNotice("members_unavailable", true);
+            return await NoticeAsync(BotMessages.ChatGptMembersUnavailable());
         }
 
         if (reports?.SummaryBlocked == true)
         {
-            await ReplyAsync(channel, referenceMessageId, BotEmbeds.Warning(BotMessages.ChatGptChannelRestricted()));
-            return null;
+            tools.RecordNotice("access_denied");
+            return await NoticeAsync(BotMessages.ChatGptChannelRestricted());
+        }
+
+        if (request.History is { CanReadPeriod: false } history && ChannelReports.IsDirectSummary(history.Query))
+        {
+            tools.RecordNotice("period_required");
+            return await NoticeAsync(BotMessages.ReportPeriodNeeded());
         }
 
         var reply = reports?.PreviewOnly == true
             ? new ChatGptClient.ChatReply(PreviewChannels(reports), [])
             : await ChatGptClient.RequestAsync(entry.Runtime, turn, request.Context.BotName, tools);
-        if (reports?.CanDeliver == false)
+        if (reports?.PreviewOnly == true)
         {
-            await ReplyAsync(channel, referenceMessageId, BotEmbeds.Warning(BotMessages.ChatGptChangedAccess()));
-            return null;
+            tools.RecordPreview(reports.Exposed.Count);
         }
 
-        if (reports is { Incomplete: > 0 } or { Skipped: > 0 })
+        reports = tools.Reports;
+        await progress.StopAsync();
+        if (job.Token.IsCancellationRequested)
         {
-            var note = BotMessages.ChatGptIncompleteReport(reports.Incomplete.ToString(), reports.Skipped.ToString());
-            reply = reply with { Text = reply.Text + "\n\n" + note };
+            var noticeText = job.Cancelled ? BotMessages.ReportCancelled() : BotMessages.ReportTimeout();
+            return await NoticeAsync(noticeText);
         }
 
-        turn = tools.IncludeResults(turn) with { VideoUpdate = request.Videos?.Current };
+        if (!job.CanDeliver || !tools.CanDeliver)
+        {
+            tools.RecordNotice("access_changed");
+            return await NoticeAsync(BotMessages.ChatGptChangedAccess());
+        }
+
+        if (job.Channels == 0 && (job.Started || job.AccessDenied))
+        {
+            return await NoticeAsync(job.AccessDenied ? BotMessages.ChatGptChannelRestricted()
+                : job.Read == 0 ? BotMessages.ReportReadFailed() : BotMessages.ReportDigestFailed());
+        }
+
+        if (tools.EmptyReport)
+        {
+            reply = new ChatGptClient.ChatReply(BotMessages.ReportEmpty(), []);
+        }
+
+        turn = tools.Remember(tools.IncludeResults(turn), referenceMessageId, request.Text, request.Context,
+            reply.Images.Count > 0) with
+        { VideoUpdate = request.Videos?.Current };
 
         var visible = VisibleText(reply.Text);
         if (visible.Length == 0 && reply.Images.Count == 0)
         {
+            tools.RecordResponseFailure(reply.Unauthorized);
             BotLogger.ReportFailure(FailureKind.Chat, "ChatGPT не ответил на сообщение {Id} ({Reason})",
                 referenceMessageId, reply.Unauthorized ? "нет авторизации" : "нет результата");
             var error = reply.Unauthorized
                 ? BotMessages.ChatGptNotAuthorized()
                 : BotMessages.ChatGptRequestFailed();
 
+            if (job.Started)
+            {
+                return await NoticeAsync(reply.Unauthorized ? error : BotMessages.ReportDigestFailed());
+            }
+
+            ChatGptSessionStore.SaveMemory(entry);
             await ReplyAsync(channel, referenceMessageId, BotEmbeds.Error(error));
             return null;
         }
 
-        if (request.History?.PartialCoverage is { } oldest)
+        var notes = new List<string>();
+        if (job.Started && request.History is { ReportStart: { } from, ReportEnd: { } to })
         {
-            var note = BotMessages.ChatGptPartialHistory(oldest);
-            visible += "\n\n" + note;
-            reply = reply with { Text = reply.Text + "\n\n" + note };
+            notes.Add(BotMessages.ReportCounts(from, to, job.Total.Count, job.Total.Authors.Count, job.Total.Files));
+            if (job.Total.Partial)
+            {
+                notes.Add(BotMessages.ReportPartial(job.Total.Oldest ?? "—"));
+            }
+            else if (reports?.Skipped is null or 0)
+            {
+                notes.Add(BotMessages.ReportComplete());
+            }
+        }
+        else if (request.History?.PartialCoverage is { } oldest)
+        {
+            notes.Add(BotMessages.ChatGptPartialHistory(oldest));
+        }
+
+        if (reports is { Incomplete: > 0 } or { Skipped: > 0 } && (reports.Skipped > 0 || job.Channels != 1))
+        {
+            notes.Add(BotMessages.ChatGptIncompleteReport(reports.Incomplete.ToString(), reports.Skipped.ToString()));
+        }
+
+        if (notes.Count > 0)
+        {
+            var footer = "\n\n" + string.Join(" ", notes);
+            visible += footer;
+            reply = reply with { Text = reply.Text + footer };
         }
 
         var (replyText, mentioned) = DiscordMentions.Restore(visible, request.Mentionable);
@@ -349,7 +423,7 @@ public static partial class ChatGptSessionHandler
 
         async Task<IUserMessage> SendAsync(int index)
         {
-            if (reports?.CanDeliver == false)
+            if (!job.CanDeliver || !tools.CanDeliver)
             {
                 throw new InvalidOperationException();
             }
@@ -357,6 +431,11 @@ public static partial class ChatGptSessionHandler
             var reference = index == 0 ? BuildReference(referenceMessageId) : null;
             if (index < chunks.Count)
             {
+                if (index == 0 && await progress.ReplaceAsync(chunks[index], allowedMentions) is { } replaced)
+                {
+                    return replaced;
+                }
+
                 return await channel.SendMessageAsync(
                     chunks[index],
                     embed: images.Count == 0 && index == chunks.Count - 1 ? notice : null,
@@ -381,7 +460,13 @@ public static partial class ChatGptSessionHandler
             }
         }
 
-        return await DeliverAsync(entry, turn, reply with { Images = images }, chunks, SendAsync, sent => sent.Id);
+        var delivered = await DeliverAsync(entry, turn, reply with { Images = images }, chunks, SendAsync, sent => sent.Id);
+        if (delivered != null && request.History is { Clock: { } clock, CheckLocalAccess: { } local })
+        {
+            MemoryCompactor.Schedule(entry, clock, local, request.History.Directory?.Permissions);
+        }
+
+        return delivered;
     }
 
     internal static async Task<T?> DeliverAsync<T>(
@@ -411,8 +496,9 @@ public static partial class ChatGptSessionHandler
                     : new ChatGptClient.ChatReply(string.Concat(chunks.Take(sent)), []);
                 lock (entry.WriteLock)
                 {
-                    entry.Runtime.Commit(turn, delivered);
-                    ChatGptSessionStore.Rebind(entry, messageId(last));
+                    var deliveredId = messageId(last);
+                    entry.Runtime.Commit(turn, delivered, deliveredId);
+                    ChatGptSessionStore.Rebind(entry, deliveredId);
                 }
             }
         }
@@ -454,6 +540,17 @@ public static partial class ChatGptSessionHandler
             BotLogger.Warning("ChatGPT: не удалось получить сообщение {MessageId}: {Message}", messageId, ex.Message);
             return null;
         }
+    }
+
+    private static async Task<IUserMessage?> ReportNoticeAsync(ISocketMessageChannel channel, ulong referenceId,
+        ChatGptSessionStore.SessionEntry entry, string question, string reason)
+    {
+        var turn = new ChatGptClient.ChatTurn("user", question, [],
+            Trace: new TurnTrace(SnowflakeUtils.FromSnowflake(referenceId), "notice", [referenceId], []));
+        var reply = new ChatGptClient.ChatReply(reason, []);
+        return await DeliverAsync(entry, turn, reply, [reason], _ => channel.SendMessageAsync(
+            embed: BotEmbeds.Warning(reason), allowedMentions: AllowedMentions.None,
+            messageReference: BuildReference(referenceId)), sent => sent.Id);
     }
 
     private static async Task<IUserMessage?> ReplyAsync(ISocketMessageChannel channel, ulong referenceMessageId, Embed embed)

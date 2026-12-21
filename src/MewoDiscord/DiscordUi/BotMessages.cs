@@ -238,6 +238,37 @@ public static class BotMessages
 
     public static string ChatGptNoChannels() => Format(nameof(ChatGptNoChannels));
 
+    public static string ReportProgress(int read, int done, string oldest) =>
+        Format(nameof(ReportProgress), ("{read}", read.ToString()), ("{done}", done.ToString()), ("{oldest}", oldest));
+
+    public static string ReportCancel() => Format(nameof(ReportCancel));
+
+    public static string ReportCancelUnavailable() => Format(nameof(ReportCancelUnavailable));
+
+    public static string ReportCancelled() => Format(nameof(ReportCancelled));
+
+    public static string ReportTimeout() => Format(nameof(ReportTimeout));
+
+    public static string ReportReadFailed() => Format(nameof(ReportReadFailed));
+
+    public static string ReportDigestFailed() => Format(nameof(ReportDigestFailed));
+
+    public static string ReportEmpty() => Format(nameof(ReportEmpty));
+
+    public static string ReportPeriodNeeded() => Format(nameof(ReportPeriodNeeded));
+
+    public static string ReportDisabled() => Format(nameof(ReportDisabled));
+
+    public static string ReportHistoryUnavailable() => Format(nameof(ReportHistoryUnavailable));
+
+    public static string ReportCounts(string from, string to, int messages, int authors, int files) =>
+        Format(nameof(ReportCounts), ("{from}", from), ("{to}", to), ("{messages}", messages.ToString()),
+            ("{authors}", authors.ToString()), ("{files}", files.ToString()));
+
+    public static string ReportComplete() => Format(nameof(ReportComplete));
+
+    public static string ReportPartial(string oldest) => Format(nameof(ReportPartial), ("{oldest}", oldest));
+
     public static string ChatGptReportLimits(string count) =>
         Format(nameof(ChatGptReportLimits), ("{count}", count));
 

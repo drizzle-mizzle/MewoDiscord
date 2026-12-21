@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using MewoDiscord.Chat.History;
+using MewoDiscord.Chat.Memory;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
 using MewoDiscord.Media.Analysis;
@@ -292,6 +293,16 @@ public static class ChatGptSessionStore
         }
     }
 
+    internal static bool IsCurrent(SessionEntry entry)
+    {
+        lock (_lock)
+        {
+            return _sessions.GetValueOrDefault(entry.Id) == entry;
+        }
+    }
+
+    internal static void SaveMemory(SessionEntry entry) => SaveState(entry, entry.UpdatedAtUtc);
+
     private static void SaveState(SessionEntry entry, DateTime version, Action<string, string>? write = null)
     {
         lock (entry.WriteLock)
@@ -316,8 +327,10 @@ public static class ChatGptSessionStore
             {
                 StartMessageId = entry.StartMessageId,
                 Videos = entry.Runtime.Videos,
+                Memory = entry.Runtime.Memory.Snapshot(),
+                ImageChannels = entry.Runtime.ImageChannels,
                 TotalTurns = entry.Runtime.TotalTurns,
-                Turns = [.. entry.Runtime.History.Select(t => new TurnDto { Role = t.Role, Text = t.Text, Images = [.. t.ImageDataUrls] })],
+                Turns = [.. entry.Runtime.History.Select(t => new TurnDto { Role = t.Role, Text = t.Text, Images = [.. t.ImageDataUrls], Trace = t.Trace })],
                 LastImage = entry.Runtime.LastImage == null
                     ? null
                     : new ImageDto
@@ -376,11 +389,15 @@ public static class ChatGptSessionStore
                 entry.Runtime.Videos = videos;
             }
 
+            entry.Runtime.Memory.Restore(dto.Memory);
+            entry.Runtime.ImageChannels = dto.ImageChannels ?? [];
+
             foreach (var turn in dto.Turns ?? [])
             {
-                if (turn.Role != null && turn.Text != null)
+                if (turn.Role is "user" or "assistant" && turn.Text != null &&
+                    (turn.Trace == null || turn.Trace is { Channels: not null, Sources: not null }))
                 {
-                    entry.Runtime.Append(new ChatGptClient.ChatTurn(turn.Role, turn.Text, turn.Images ?? []));
+                    entry.Runtime.Append(new ChatGptClient.ChatTurn(turn.Role, turn.Text, turn.Images ?? [], Trace: turn.Trace));
                 }
             }
 
@@ -424,6 +441,10 @@ public static class ChatGptSessionStore
 
         public List<TurnDto>? Turns { get; init; }
 
+        public MemoryState? Memory { get; init; }
+
+        public ulong[]? ImageChannels { get; init; }
+
         public VideoContext? Videos { get; init; }
 
         public ImageDto? LastImage { get; init; }
@@ -436,6 +457,8 @@ public static class ChatGptSessionStore
         public string? Text { get; init; }
 
         public List<string>? Images { get; init; }
+
+        public TurnTrace? Trace { get; init; }
     }
 
     private class ImageDto

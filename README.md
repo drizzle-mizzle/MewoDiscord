@@ -102,14 +102,44 @@ source references stay in the session history.
 
 Ask for a recap with “Что обсуждали за последний час?”, “Сделай сводку с начала декабря”
 or “О чём говорили вчера с 10:00 до 12:00?”. Mewo uses the time of your message and
-the configured time zone. It reads backward from the end of the range in batches of
-up to 100. If it cannot cover the full period, the reply includes the oldest message
-time it reached.
+the configured time zone. Ask “Кто больше всего писал за месяц?” for message counts,
+unique authors, file counts and the most active authors. Mewo counts these directly.
 
-Set `ChannelHistoryLimit` under `[CHATGPT_SETTINGS]` to change the number of messages
-the model can page through per turn (default 160, maximum 200). Set it to 0 to disable
-channel lookups. Each turn allows up to 12 tool calls. Tool results use up to 64 KiB
-of the 256 KiB text budget. Contact sheets count toward the eight-image limit.
+Under `[CHATGPT_SETTINGS]`, `ChannelHistoryLimit` controls detailed lookups (default 160,
+maximum 200). Set it to 0 to disable all history tools, including reports. Each turn
+allows up to 12 tool calls. Tool results use up to 64 KiB of the 256 KiB text budget.
+Contact sheets count toward the eight-image limit.
+
+### Session memory
+
+Ask `Что ты уже проверил?` or `Почему не получилось?` to review earlier actions.
+Mewo can check its available tools, permissions and remaining limits. The session
+keeps the last 24 operations with timestamps, outcomes and error codes.
+
+For follow-ups like `А что за песня была в том ролике?`, Mewo can search up to 64
+saved exchanges and summaries. It can reopen a recorded message in this channel
+if the message is still available and falls within the session. Cross-channel
+results require a fresh permission check. Start a separate memory with `/chatgpt new`.
+
+Mewo keeps the latest three exchanges in detail, subject to the input limits.
+Older media previews expire. When the history reaches 24 turns or 60% of the
+text budget, the instant model can summarize older exchanges in the background.
+One background summary runs at a time. Summaries can omit details. Ask Mewo to
+check the original message when exact wording matters.
+
+### Period reports
+
+Mewo reads backward in pages of up to 100 messages. Short conversations go directly
+to the main model. For longer conversations, the instant model summarizes batches
+of up to 48 KiB or 500 messages, then combines the results as needed. Each batch
+includes your question. Reports use text and attachment metadata only. Mewo keeps
+the final reply in the session and discards the pages and intermediate summaries.
+
+`ReportMessageLimit` sets the total message budget across all selected channels
+(default and maximum 20,000). Reports also stop at 100 input batches or 10 minutes.
+Long requests show progress with a cancel button for the requester. The reply
+includes the date range, counts and any gaps in coverage. If a limit cuts the
+period short, request the earlier dates separately.
 
 ### Multi-channel reports
 
@@ -121,6 +151,9 @@ cross-channel reads are unavailable. Single-channel chat still works.
 - `Какие каналы ты включишь в сводку?` lists eligible channels without reading messages.
 - `Сделай сводку за июль во всех каналах` combines independent channel summaries.
 - `О чём вчера говорили в #general?` reads one channel. Mention channels to limit the scope.
+- `Сделай сводку канала #general за месяц` starts reading before the main model
+  answers. Select the channel from Discord’s mention picker. If the read fails,
+  Mewo explains the failure and keeps the notice in the conversation for follow-ups.
 
 Mewo and every person who can see the reply must be able to view the source and read
 its history. Explicitly asking for public channels extends this check to everyone on
@@ -129,10 +162,9 @@ Mewo checks effective permissions, including roles and individual overrides. Sou
 are text and announcement channels on the same server. Age-restricted sources require
 an age-restricted destination.
 
-Mewo processes up to 20 channels per report, two at a time, with a 90-second deadline.
-Each channel gets its own message limit and a 32 KiB text budget. For each nonempty
-channel the instant model produces a short digest without downloading attachments.
-The main model combines these digests. The reply flags partial or skipped channels.
+A report covers up to 20 channels, two at a time. At most two instant model calls
+run concurrently across all reports. The main model combines the channel summaries.
+The reply flags partial or skipped channels.
 
 ### Video and audio
 
