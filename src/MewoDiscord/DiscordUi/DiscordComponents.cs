@@ -4,29 +4,30 @@ namespace MewoDiscord.DiscordUi;
 
 internal static class DiscordComponents
 {
-    internal static List<string> TextDisplays(IReadOnlyCollection<IMessageComponent> components)
+    internal static List<string> TextDisplays(IReadOnlyCollection<IMessageComponent> components) =>
+        [.. Flatten(components).OfType<TextDisplayComponent>().Select(text => text.Content)];
+
+    internal static IEnumerable<IMessageComponent> Flatten(IEnumerable<IMessageComponent> components)
     {
-        var result = new List<string>();
 
         foreach (var component in components)
         {
-            switch (component)
+            yield return component;
+            IEnumerable<IMessageComponent>? children = component switch
             {
-                case TextDisplayComponent text:
-                    result.Add(text.Content);
-                    break;
-                case ContainerComponent container:
-                    result.AddRange(TextDisplays(container.Components));
-                    break;
-                case SectionComponent section:
-                    result.AddRange(TextDisplays(section.Components));
-                    break;
-                case ActionRowComponent row:
-                    result.AddRange(TextDisplays(row.Components));
-                    break;
+                ContainerComponent container => container.Components,
+                SectionComponent section => section.Components,
+                ActionRowComponent row => row.Components,
+                _ => null
+            };
+
+            if (children != null)
+            {
+                foreach (var child in Flatten(children))
+                {
+                    yield return child;
+                }
             }
         }
-
-        return result;
     }
 }

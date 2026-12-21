@@ -105,7 +105,7 @@ internal class Program
         _interactions.Log += OnLog;
         _client.Ready += () => Dispatch(OnReadyAsync);
         _client.InteractionCreated += interaction => Dispatch(() => OnInteractionCreatedAsync(interaction));
-        _client.MessageReceived += message => Dispatch(() => MessageHandler.HandleMessageAsync(message));
+        _client.MessageReceived += message => Dispatch(() => MessageHandler.HandleMessageAsync(message, _client.Rest));
         _client.ReactionAdded += (_, _, reaction) => Dispatch(() => XTranslationHandler.HandleReactionAdded(reaction));
         _client.UserVoiceStateUpdated += (user, before, after) =>
             Dispatch(() => VoiceStatusHandler.HandleVoiceStateUpdatedAsync(user, before, after));

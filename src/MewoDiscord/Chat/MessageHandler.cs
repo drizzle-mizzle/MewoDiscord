@@ -11,7 +11,7 @@ public static class MessageHandler
 {
     private static readonly ConcurrentDictionary<ulong, SemaphoreSlim> _channels = new();
 
-    public static Task HandleMessageAsync(SocketMessage message)
+    public static Task HandleMessageAsync(SocketMessage message, DiscordSocketRestClient rest)
     {
         if (message.Author.IsBot || message is not SocketUserMessage userMessage)
         {
@@ -23,7 +23,7 @@ public static class MessageHandler
             TelegramMediaHandler.HandleInBackground(userMessage);
             XMediaHandler.HandleInBackground(userMessage);
             YoutubePreviewHandler.HandleInBackground(userMessage);
-        }, AppConfig.UseChatGpt ? () => ChatGptSessionHandler.TryHandleAsync(userMessage) : null);
+        }, AppConfig.UseChatGpt ? () => ChatGptSessionHandler.TryHandleAsync(userMessage, rest) : null);
     }
 
     internal static async Task RouteAsync(ulong channelId, Action preview, Func<Task>? route)

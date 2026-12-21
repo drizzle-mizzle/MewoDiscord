@@ -51,6 +51,8 @@ public static class AppConfig
 
         public bool AnalyzeVideo => GetBool(SectionName, nameof(AnalyzeVideo), true);
 
+        public int VideoCacheMiB => Math.Clamp(GetInt(SectionName, nameof(VideoCacheMiB), 128), 0, 512);
+
         public bool AnalyzeSounds => GetBool(SectionName, nameof(AnalyzeSounds), true);
 
         public string AudioModelsDirectory => Get(SectionName, nameof(AudioModelsDirectory), Path.Combine(AppContext.BaseDirectory, "models"));

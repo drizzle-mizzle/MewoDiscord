@@ -81,15 +81,20 @@ optionally, `InstantModel` to models available through your proxy.
 
 ### Video and audio
 
-Attach a video or reply to a Discord attachment, including an X or Telegram card.
+Attach a video or reply to a message with an attachment, gallery or video embed.
+For old X and Telegram cards, mention Mewo in your reply. If Discord can't supply
+the file, Mewo tries the original post. A new chat can read older cards.
 Ask `Что происходит?`, then reply to the latest answer with `Посмотри с 22 по 33 секунду`,
 `На 1:24 справа сверху` or `А на втором видео?`. Mewo samples up to 12 frames per sheet.
 Brief events can be missed. For clips longer than three minutes, specify a shorter interval.
 
-Mewo analyzes up to two attachments per message, each up to 100 MiB. It sends sampled images,
-local speech transcripts and estimated sound events to the chat model. Original files stay
-in a local 512 MiB cache for about 15 minutes. Follow-ups require the Discord attachment
-to remain accessible. External video embeds only provide metadata or a preview.
+Mewo analyzes up to two videos per turn and downloads up to 100 MiB in total, including
+retries. It sends sampled frames, speech transcripts and estimated sound events to the
+chat model. Follow-ups require access to the original message. Only direct media files
+from supported CDNs can be downloaded. Other players may provide just a preview.
+
+The local video cache holds up to 128 MiB for 15 minutes. Adjust `VideoCacheMiB` under
+`[MEDIA]` (0–512 MiB). Set it to 0 to delete source files after each inspection.
 
 Docker includes FFmpeg, Whisper base, Silero VAD and YAMNet. For a local install, use FFmpeg
 with `drawtext` and `tile`, and run `sh scripts/audio-models.sh /path/to/models`. Set

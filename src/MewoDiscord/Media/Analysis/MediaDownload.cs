@@ -11,19 +11,47 @@ internal static class MediaDownload
         Timeout = TimeSpan.FromSeconds(DownloadTimeoutSeconds)
     };
 
+    internal static readonly HttpClient ChatHttp = new(new HttpClientHandler { AllowAutoRedirect = false })
+    {
+        Timeout = TimeSpan.FromSeconds(30)
+    };
+
+    internal static bool Allowed(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
+            !uri.IsDefaultPort || uri.UserInfo.Length != 0)
+        {
+            return false;
+        }
+
+        return uri.Host is "cdn.discordapp.com" or "media.discordapp.net" or "video.twimg.com" or "pbs.twimg.com"
+            or "media.tenor.com" or "media.giphy.com" or "cdn-telegram.org" or "telesco.pe" ||
+            uri.Host.EndsWith(".cdn-telegram.org", StringComparison.Ordinal) ||
+            uri.Host.EndsWith(".telesco.pe", StringComparison.Ordinal) ||
+            uri.Host.EndsWith(".discordapp.net", StringComparison.Ordinal);
+    }
+
     internal static async Task<bool> DownloadAsync(string url, string path, long maxBytes)
+        => await SaveAsync(_http, url, path, maxBytes, TimeSpan.FromSeconds(DownloadTimeoutSeconds)) == null;
+
+    internal static async Task<string?> SaveAsync(HttpClient client, string url, string path, long maxBytes, TimeSpan timeout,
+        VideoDownloadBudget? budget = null)
     {
         try
         {
             // С ResponseHeadersRead тайм-аут HttpClient не охватывает чтение тела ответа.
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(DownloadTimeoutSeconds));
+            using var cts = new CancellationTokenSource(timeout);
 
-            using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentType?.MediaType == "text/html")
+            {
+                return "download failed";
+            }
 
             if (response.Content.Headers.ContentLength > maxBytes)
             {
-                return false;
+                return "source size limit";
             }
 
             await using var source = await response.Content.ReadAsStreamAsync(cts.Token);
@@ -33,24 +61,32 @@ internal static class MediaDownload
             var total = 0L;
             int read;
 
-            while ((read = await source.ReadAsync(buffer, cts.Token)) > 0)
+            while ((read = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, maxBytes - total + 1)), cts.Token)) > 0)
             {
                 total += read;
+                budget?.Consume(read);
 
                 if (total > maxBytes)
                 {
-                    return false;
+                    return "source size limit";
                 }
 
                 await target.WriteAsync(buffer.AsMemory(0, read));
             }
 
-            return total > 0;
+            return total > 0 ? null : "download failed";
         }
         catch (Exception ex)
         {
             BotLogger.Warning("Не удалось скачать файл: {ErrorType}", ex.GetType().Name);
-            return false;
+            return "download failed";
         }
     }
+}
+
+internal sealed class VideoDownloadBudget(long bytes = VideoAnalyzer.MaxBytes)
+{
+    internal long Remaining { get; private set; } = bytes;
+
+    internal void Consume(int bytes) => Remaining = Math.Max(0, Remaining - bytes);
 }

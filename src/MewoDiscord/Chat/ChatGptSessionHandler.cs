@@ -1,26 +1,18 @@
 using System.Text.RegularExpressions;
 using Discord;
+using Discord.Rest;
 using Discord.WebSocket;
 using MewoDiscord.Actions;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
 using MewoDiscord.Media;
-using MewoDiscord.Posts;
 
 namespace MewoDiscord.Chat;
 
 public static partial class ChatGptSessionHandler
 {
     private const ulong FallbackUploadLimit = 10 * 1024 * 1024;
-
-    private const int AttachmentDownloadTimeoutSeconds = 60;
-
-    private static readonly HttpClient _http = new()
-    {
-        Timeout = TimeSpan.FromSeconds(AttachmentDownloadTimeoutSeconds),
-        MaxResponseContentBufferSize = ChatGptClient.MaxInputFileBytes
-    };
 
     internal record TurnRequest(
         string Text,
@@ -29,7 +21,7 @@ public static partial class ChatGptSessionHandler
         IReadOnlyDictionary<string, ulong> Mentionable,
         VideoTurn? Videos = null);
 
-    public static async Task<bool> TryHandleAsync(SocketUserMessage message)
+    public static async Task<bool> TryHandleAsync(SocketUserMessage message, DiscordSocketRestClient rest)
     {
         var guild = (message.Channel as SocketGuildChannel)?.Guild;
 
@@ -56,7 +48,7 @@ public static partial class ChatGptSessionHandler
 
             if (anchored != null)
             {
-                QueueTurn(message, anchored, quoted: null, replyToAssistant: true);
+                QueueTurn(message, rest, anchored, quoted: null, replyToAssistant: true);
                 return true;
             }
         }
@@ -75,7 +67,7 @@ public static partial class ChatGptSessionHandler
             // Превью ссылки может появиться в Discord уже после события сообщения.
             if (quoted == null || (quoted.Attachments.Count == 0 && quoted.Embeds.Count == 0 && quoted.Components.Count == 0))
             {
-                quoted = await FetchMessageAsync(message.Channel, referencedId.Value, new RequestOptions { Timeout = 5000, RetryMode = RetryMode.AlwaysFail }) ?? quoted;
+                quoted = await FetchFreshAsync(rest, message.Channel.Id, referencedId.Value) ?? quoted;
             }
 
             // Ответы на старые сообщения сессии не создают новую ветку.
@@ -96,7 +88,7 @@ public static partial class ChatGptSessionHandler
 
         if (entry?.GuildId == guild.Id)
         {
-            QueueTurn(message, entry, quoted);
+            QueueTurn(message, rest, entry, quoted);
             return true;
         }
 
@@ -118,13 +110,13 @@ public static partial class ChatGptSessionHandler
         });
     }
 
-    private static void QueueTurn(SocketUserMessage message, ChatGptSessionStore.SessionEntry entry, IMessage? quoted, bool replyToAssistant = false)
+    private static void QueueTurn(SocketUserMessage message, DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry entry, IMessage? quoted, bool replyToAssistant = false)
     {
         BackgroundTasks.Run(async () =>
         {
             try
             {
-                await ProcessTurnAsync(message, entry, quoted, replyToAssistant);
+                await ProcessTurnAsync(message, rest, entry, quoted, replyToAssistant);
             }
             catch (Exception ex)
             {
@@ -133,7 +125,7 @@ public static partial class ChatGptSessionHandler
         });
     }
 
-    private static async Task ProcessTurnAsync(SocketUserMessage message, ChatGptSessionStore.SessionEntry entry, IMessage? quoted, bool replyToAssistant)
+    private static async Task ProcessTurnAsync(SocketUserMessage message, DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry entry, IMessage? quoted, bool replyToAssistant)
     {
         await entry.Lock.WaitAsync();
 
@@ -146,12 +138,18 @@ public static partial class ChatGptSessionHandler
             List<ChatGptClient.InputFile> files = [];
             var budget = new ChatInputBudget();
             using var typing = message.Channel.EnterTypingState();
-            var videos = new VideoTurn(message.Channel, quoted == null ? entry.Runtime.Videos : null);
-            await DownloadMediaAsync(message, budget, files, videos, isQuoted: false);
+            var resolver = new ChatMediaResolver(async id =>
+            {
+                var fresh = await FetchFreshAsync(rest, message.Channel.Id, id);
+                return fresh == null ? null : ChatMedia.Read(fresh);
+            });
+            var videos = new VideoTurn(resolver, quoted == null ? entry.Runtime.Videos : null);
+            var reader = new ChatMediaReader(resolver, videos, files, budget);
+            await reader.ReadAsync(ChatMedia.Read(message), quoted: false);
 
             if (quoted != null)
             {
-                await DownloadMediaAsync(quoted, budget, files, videos, isQuoted: true);
+                await reader.ReadAsync(ChatMedia.Read(quoted), quoted: true, alreadyFresh: quoted is RestUserMessage);
             }
 
             await videos.PrepareAsync(text, files, budget);
@@ -363,104 +361,23 @@ public static partial class ChatGptSessionHandler
         }
     }
 
-    private static async Task DownloadMediaAsync(
-        IMessage message, ChatInputBudget budget, List<ChatGptClient.InputFile> files, VideoTurn videos, bool isQuoted)
+    private static async Task<IMessage?> FetchFreshAsync(DiscordSocketRestClient rest, ulong channelId, ulong messageId)
     {
-        foreach (var item in message.Attachments)
+        try
         {
-            if (!videos.Register(message.Id, item, isQuoted))
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var options = new RequestOptions { CancelToken = timeout.Token, RetryMode = RetryMode.AlwaysFail };
+            if (await rest.GetChannelAsync(channelId, options) is IRestMessageChannel channel)
             {
-                await DownloadAsync(item.Url, item.Filename, item.ContentType, item.Size, item);
+                return await channel.GetMessageAsync(messageId, options);
             }
         }
-
-        foreach (var video in message.Embeds.Select(embed => embed.Video?.Url).OfType<string>().Distinct())
+        catch (Exception ex)
         {
-            if (!message.Attachments.Any(item => item.Url == video))
-            {
-                files.Add(new(DiscordLimits.FileNameFromUrl(video, "video"), [], "video/*", isQuoted));
-            }
+            BotLogger.Warning("Чат: сообщение {MessageId} недоступно через REST ({ErrorType})", messageId, ex.GetType().Name);
         }
 
-        var images = CollectEmbedImageUrls(message.Embeds, message.Attachments.Select(item => item.Url));
-        foreach (var url in images.Where(SocialMediaHttp.IsSafeUrl))
-        {
-            await DownloadAsync(url, DiscordLimits.FileNameFromUrl(url, "image.png"), null, null);
-        }
-
-        async Task DownloadAsync(string url, string name, string? mime, long? size, IAttachment? attachment = null)
-        {
-            var file = new ChatGptClient.InputFile(name, [], mime, isQuoted);
-            if (ChatGptClient.IsVideo(file))
-            {
-                files.Add(file);
-                return;
-            }
-
-            var image = size == null || ChatGptClient.ResolveImageMime(file) != null;
-            var available = budget.Available(image);
-            if (available <= 0 || size > available)
-            {
-                files.Add(file with { Omission = "size limit" });
-                return;
-            }
-
-            try
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(AttachmentDownloadTimeoutSeconds));
-                using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                response.EnsureSuccessStatusCode();
-                await response.Content.LoadIntoBufferAsync(available, timeout.Token);
-                var content = await response.Content.ReadAsByteArrayAsync(timeout.Token);
-                if (attachment != null && VideoTurn.IsAnimation(content) && videos.Register(message.Id, attachment, isQuoted, content))
-                {
-                    return;
-                }
-
-                file = file with { Content = content, MimeType = mime ?? response.Content.Headers.ContentType?.MediaType };
-                if (budget.TryAdd(content.Length, ChatGptClient.ResolveImageMime(file) != null))
-                {
-                    files.Add(file);
-                }
-                else
-                {
-                    files.Add(file with { Content = [], Omission = "size limit" });
-                }
-            }
-            catch (Exception ex)
-            {
-                BotLogger.Warning("ChatGPT: не удалось скачать вложение: {ErrorType}", ex.GetType().Name);
-                files.Add(file with { Omission = "download failed" });
-            }
-        }
-    }
-
-    internal static List<string> CollectEmbedImageUrls(IEnumerable<IEmbed> embeds, IEnumerable<string> attachmentUrls)
-    {
-        var urls = new List<string>();
-        var seen = attachmentUrls.ToHashSet(StringComparer.Ordinal);
-
-        foreach (var embed in embeds)
-        {
-            var url = embed.Image?.Url ?? embed.Thumbnail?.Url;
-            if (url != null && seen.Add(url))
-            {
-                var proxy = embed.Image?.ProxyUrl ?? (embed.Image == null ? embed.Thumbnail?.ProxyUrl : null);
-                urls.Add(PreferStaticImage(proxy ?? url));
-            }
-        }
-
-        return urls;
-    }
-
-    private static string PreferStaticImage(string url)
-    {
-        if (!url.Contains("media.discordapp.net", StringComparison.OrdinalIgnoreCase))
-        {
-            return url;
-        }
-
-        return url.Contains('?') ? url + "&format=png" : url + "?format=png";
+        return null;
     }
 
     internal static string StripBotMention(string content, ulong botId)

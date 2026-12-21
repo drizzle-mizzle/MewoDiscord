@@ -34,13 +34,13 @@ public static class XPostClient
         return ladder == null ? null : await PickQualityAsync(ladder, maxBytes);
     }
 
-    private static async Task<LadderPost?> TryGetLadderAsync(string statusId)
+    internal static async Task<LadderPost?> TryGetLadderAsync(string statusId, CancellationToken token = default)
     {
         var url = string.Format(SyndicationUrlFormat, statusId, BuildToken(statusId));
 
         try
         {
-            var json = await SocialMediaHttp.Http.GetStringAsync(url);
+            var json = await SocialMediaHttp.Http.GetStringAsync(url, token);
             var post = ParsePost(json);
 
             if (post != null)
@@ -56,14 +56,14 @@ public static class XPostClient
                 "Запрос поста X {Id} к Syndication завершился ошибкой {ErrorType}", statusId, ex.GetType().Name);
         }
 
-        return await TryGetFxPostAsync(statusId);
+        return token.IsCancellationRequested ? null : await TryGetFxPostAsync(statusId, token);
     }
 
-    private static async Task<LadderPost?> TryGetFxPostAsync(string statusId)
+    private static async Task<LadderPost?> TryGetFxPostAsync(string statusId, CancellationToken token)
     {
         try
         {
-            var json = await SocialMediaHttp.Http.GetStringAsync(string.Format(FxApiUrlFormat, statusId));
+            var json = await SocialMediaHttp.Http.GetStringAsync(string.Format(FxApiUrlFormat, statusId), token);
             var post = ParseFxPost(json);
 
             if (post == null)

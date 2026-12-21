@@ -169,7 +169,8 @@ public class ChatContextTests
         const string thumb = "https://example.org/b.jpg";
         var first = new EmbedBuilder().WithImageUrl(url).Build();
         var second = new EmbedBuilder().WithThumbnailUrl(thumb).Build();
-        Assert.Equal([thumb], ChatGptSessionHandler.CollectEmbedImageUrls([first, second, second], [url]));
+        var media = ChatMedia.Read(1, [new(2, url, "a.jpg")], [first, second, second], []);
+        Assert.Equal([url, thumb], media.Files.Select(file => file.Url));
     }
 
     [Theory]

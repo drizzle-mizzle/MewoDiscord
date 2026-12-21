@@ -25,6 +25,11 @@ public static partial class ChatGptClient
                 if (IsVideo(file))
                 {
                     videos.Add(name);
+                    if (file.Omission != null)
+                    {
+                        skipped.Add($"{name} ({file.Omission})");
+                    }
+
                     continue;
                 }
 

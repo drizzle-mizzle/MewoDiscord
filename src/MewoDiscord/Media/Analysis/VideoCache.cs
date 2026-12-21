@@ -3,8 +3,13 @@ using MewoDiscord.Infrastructure;
 namespace MewoDiscord.Media.Analysis;
 
 // Все обращения к кэшу выполняются под слотом MediaWorkspace.
-internal sealed class VideoCache(string root, long capacity = 512L * 1024 * 1024)
+internal sealed class VideoCache(string root, long capacity)
 {
+    internal string Root { get; } = Path.GetFullPath(root);
+
+    internal static VideoCache Create() =>
+        new(AppConfig.MediaSettings.WorkDirectory, AppConfig.MediaSettings.VideoCacheMiB * 1024L * 1024);
+
     internal static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
     private readonly DirectoryInfo _directory = new(Path.Combine(Path.GetFullPath(root), ".mewo-video-cache"));
 
@@ -22,7 +27,7 @@ internal sealed class VideoCache(string root, long capacity = 512L * 1024 * 1024
     {
         try
         {
-            var cache = new VideoCache(AppConfig.MediaSettings.WorkDirectory);
+            var cache = Create();
             if (!cache._directory.Exists)
             {
                 return;

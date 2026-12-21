@@ -1,16 +1,16 @@
 using System.Text;
 using System.Text.Json;
-using Discord;
-using Discord.WebSocket;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
 using MewoDiscord.Media.Analysis;
 
 namespace MewoDiscord.Chat;
 
-internal sealed class VideoTurn(ISocketMessageChannel channel, VideoContext? previous)
+internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previous, HttpClient? client = null, VideoCache? cache = null)
 {
-    private readonly List<(VideoSource Source, IAttachment Attachment, byte[]? Content)> _new = [];
+    private readonly List<(VideoSource Source, ChatMediaFile Attachment, byte[]? Content)> _new = [];
+    private readonly VideoDownloadBudget _downloads = new();
+    private readonly System.Diagnostics.Stopwatch _elapsed = new();
     private readonly List<string> _notes = [];
 
     internal VideoContext? Current { get; private set; } = previous;
@@ -102,17 +102,16 @@ internal sealed class VideoTurn(ISocketMessageChannel channel, VideoContext? pre
         return false;
     }
 
-    internal bool Register(ulong messageId, IAttachment item, bool quoted, byte[]? content = null)
+    internal bool CanRegister => AppConfig.MediaSettings.AnalyzeVideo && _new.Count < 2;
+
+    internal bool Register(ulong messageId, ChatMediaFile item, bool quoted, byte[]? content = null)
     {
-        if (!AppConfig.MediaSettings.AnalyzeVideo || _new.Count >= 2 ||
-            (content == null && !ChatGptClient.IsVideo(new(item.Filename, [], item.ContentType)) &&
-            !item.Filename.EndsWith(".gif", StringComparison.OrdinalIgnoreCase) && item.ContentType != "image/gif" &&
-            !item.Filename.EndsWith(".apng", StringComparison.OrdinalIgnoreCase)))
+        if (!CanRegister || (content == null && !item.Video))
         {
             return false;
         }
 
-        _new.Add((new(messageId, item.Id, item.Filename, quoted), item, content));
+        _new.Add((new(messageId, item.Id, item.Name, quoted), item, content));
         return true;
     }
 
@@ -165,28 +164,20 @@ internal sealed class VideoTurn(ISocketMessageChannel channel, VideoContext? pre
     {
         var state = Current!;
         var source = state.Sources[index];
-        IAttachment? item;
-        if (_new.Count > 0)
-        {
-            item = _new[index].Attachment;
-        }
-        else
-        {
-            var message = await ChatGptSessionHandler.FetchMessageAsync(channel, source.MessageId,
-                new RequestOptions { Timeout = 5000, RetryMode = RetryMode.AlwaysFail });
-            item = message?.Attachments.FirstOrDefault(attachment => attachment.Id == source.AttachmentId);
-        }
+        var item = _new.Count > 0 ? _new[index].Attachment :
+            await resolver.FindAsync(source.MessageId, source.AttachmentId);
 
         var label = source.Quoted ? "quoted video" : "video";
         var header = new StringBuilder($"[{label}: {index + 1}, {source.FileName.ReplaceLineEndings(" ")}]");
         if (item == null || budget.Available(true) == 0)
         {
+            BotLogger.Warning("Чат: видео {MessageId} пропущено ({Reason})", source.MessageId, item == null ? "источник недоступен" : "лимит изображений");
             _notes.Add(header + (item == null ? "\n[skipped: original attachment unavailable]" : "\n[skipped: image limit]"));
             return;
         }
 
-        var view = await VideoAnalyzer.AnalyzeAsync(source, item.Url, item.Size, query, window,
-            _new.Count > 0 ? _new[index].Content : null);
+        var view = await VideoAnalyzer.AnalyzeAsync(source, cache ?? VideoCache.Create(), _downloads, query, window,
+            (path, limit) => DownloadAsync(source, item, path, limit, _new.Count > 0 ? _new[index].Content : null));
         var sources = state.Sources.ToArray();
         sources[index] = view.Source;
         Current = new VideoContext(sources, index);
@@ -206,7 +197,60 @@ internal sealed class VideoTurn(ISocketMessageChannel channel, VideoContext? pre
             header.Append("\n[skipped: image limit]");
         }
 
+        if (view.Image == null)
+        {
+            BotLogger.Warning("Чат: нет кадров видео {MessageId} ({Reason})", source.MessageId, view.Summary.Split('\n')[0]);
+        }
+
         header.Append($"\n[video analysis: {view.Summary}]");
         _notes.Add(header.ToString());
+    }
+
+    internal async Task<string?> DownloadAsync(VideoSource source, ChatMediaFile item, string path, long limit, byte[]? content)
+    {
+        if (content != null)
+        {
+            if (content.Length > limit)
+            {
+                return "source size limit";
+            }
+
+            _downloads.Consume(content.Length);
+            await File.WriteAllBytesAsync(path, content);
+            return null;
+        }
+
+        await foreach (var candidate in resolver.CandidatesAsync(source.MessageId, item, source.Quoted))
+        {
+            limit = Math.Min(limit, _downloads.Remaining);
+            if (limit <= 0 || candidate.Size > limit)
+            {
+                return "source size limit";
+            }
+
+            var seconds = Math.Min(30, 60 - _elapsed.Elapsed.TotalSeconds);
+            if (seconds <= 0)
+            {
+                return "download timeout";
+            }
+
+            _elapsed.Start();
+            var error = await MediaDownload.SaveAsync(client ?? MediaDownload.ChatHttp, candidate.Url, path,
+                candidate.Size ?? limit, TimeSpan.FromSeconds(seconds), _downloads);
+            _elapsed.Stop();
+            if (error == "source size limit")
+            {
+                return error;
+            }
+
+            if (error == null && (candidate.Size == null || new FileInfo(path).Length == candidate.Size))
+            {
+                return null;
+            }
+
+            BotLogger.Warning("Чат: не удалось скачать видео {MessageId}, проверяю другие источники", source.MessageId);
+        }
+
+        return "download failed";
     }
 }

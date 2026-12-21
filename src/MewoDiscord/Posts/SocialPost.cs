@@ -12,7 +12,7 @@ public record SocialPost(
     IReadOnlyList<SocialMedia> Media,
     DateTimeOffset? PublishedAt);
 
-internal record PostLink(string Source, string? Handle)
+internal record PostLink(string Source, string? Handle, string Id)
 {
     internal static PostLink? Parse(string? url)
     {
@@ -27,14 +27,14 @@ internal record PostLink(string Source, string? Handle)
             return null;
         }
 
-        if (XMediaHandler.FindLinks(link) is [{ Author: var login }, ..])
+        if (XMediaHandler.FindLinks(link) is [{ Author: var login, StatusId: var statusId }, ..])
         {
-            return new("X", login == "i/web" ? null : "@" + login);
+            return new("X", login == "i/web" ? null : "@" + login, statusId);
         }
 
-        if (TelegramMediaHandler.FindLinks(link) is [{ Channel: var channel }, ..])
+        if (TelegramMediaHandler.FindLinks(link) is [{ Channel: var channel, PostId: var postId }, ..])
         {
-            return new("Telegram", "@" + channel);
+            return new("Telegram", "@" + channel, postId);
         }
 
         return null;

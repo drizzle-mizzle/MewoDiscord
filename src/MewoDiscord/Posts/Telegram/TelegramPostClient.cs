@@ -19,13 +19,13 @@ public static partial class TelegramPostClient
     public static string BuildPostUrl(string channel, string postId) =>
         string.Format(PostUrlFormat, channel, postId);
 
-    public static async Task<SocialPost?> TryGetPostAsync(string channel, string postId)
+    public static async Task<SocialPost?> TryGetPostAsync(string channel, string postId, CancellationToken token = default)
     {
         var url = string.Format(EmbedUrlFormat, channel, postId);
 
         try
         {
-            var html = await SocialMediaHttp.Http.GetStringAsync(url);
+            var html = await SocialMediaHttp.Http.GetStringAsync(url, token);
             var post = ParsePost(html);
 
             if (post == null && !string.IsNullOrWhiteSpace(html))
