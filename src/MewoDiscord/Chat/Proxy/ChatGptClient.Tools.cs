@@ -12,90 +12,121 @@ public static partial class ChatGptClient
         ImageDataUrls = [.. turn.ImageDataUrls, .. extra.ImageDataUrls]
     };
 
-    private static async Task<ProxyResponse> PostWithInspectionAsync(
-        string path, string json, IReadOnlyList<ChatTurn> turns, VideoTurn? video)
+    internal static async Task<ProxyResponse> PostWithInspectionAsync(
+        string path, string json, ChatTools? tools, Func<string, Task<ProxyResponse>>? send = null)
     {
-        if (video?.ToolAvailable != true)
-        {
-            return await PostJsonAsync(path, json);
-        }
-
-        var budget = new ChatInputBudget();
-        foreach (var url in turns.SelectMany(turn => turn.ImageDataUrls))
-        {
-            var bytes = (int)(url.AsSpan(url.IndexOf(',') + 1).TrimEnd('=').Length * 3L / 4);
-            budget.TryAdd(bytes, true);
-        }
-
-        if (budget.Available(true) == 0)
-        {
-            return await PostJsonAsync(path, json);
-        }
-
+        send ??= body => PostJsonAsync(path, body);
         var responses = path == ResponsesPath;
-        var request = AddVideoTool(json, responses, video.Current!.Active + 1);
-        var first = await PostJsonAsync(path, request.ToJsonString());
-        if (first.Unsupported)
+        if (tools == null || !tools.Available().Any())
         {
-            return await PostJsonAsync(path, json);
+            return await send(json);
         }
 
-        if (first.Body == null)
+        // Не разбираем заново base64 всех вложений при перелистывании страниц.
+        var request = JsonNode.Parse(json)!.AsObject();
+        var builtins = request["tools"]?.DeepClone();
+        while (tools.Available().Any())
         {
-            return first;
-        }
-
-        try
-        {
-            var call = ReadCall(first.Body, responses);
-            if (call == null)
+            var names = tools.Available().ToArray();
+            AddTools(request, responses, tools.Active, names);
+            var response = await send(request.ToJsonString());
+            request.Remove("parallel_tool_calls");
+            request.Remove("tools");
+            if (builtins != null)
             {
-                return first;
+                request["tools"] = builtins.DeepClone();
             }
 
-            var inspection = await video.RefineAsync(call.Value.Arguments, budget);
-            var next = ContinueInspection(json, responses, call.Value.Item, inspection);
-            return await PostJsonAsync(path, next);
+            if (response.Unsupported)
+            {
+                return await send(request.ToJsonString());
+            }
+
+            if (response.Body == null)
+            {
+                return response;
+            }
+
+            try
+            {
+                var call = ReadCall(response.Body, responses);
+                if (call == null || !names.Contains(call.Value.Name))
+                {
+                    return response;
+                }
+
+                var extra = await tools.ExecuteAsync(call.Value.Name, call.Value.Arguments);
+                ContinueInspection(request, responses, call.Value.Item, extra);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+            {
+                BotLogger.Warning("Некорректный вызов инструмента чата ({ErrorType})", ex.GetType().Name);
+                return response;
+            }
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
-        {
-            BotLogger.Warning("Некорректный вызов просмотра видео ({ErrorType})", ex.GetType().Name);
-            return first;
-        }
+
+        return await send(request.ToJsonString());
     }
 
-    internal static JsonObject AddVideoTool(string json, bool responses, int active)
+    private static readonly Dictionary<string, (string Description, string Schema)> _chatTools = new()
     {
-        var request = JsonNode.Parse(json)!.AsObject();
-        var function = new JsonObject
+        ["list_channels"] = ("List only channels eligible for this audience. No message reads. Use for preview, names and channel IDs.",
+            """{"type":"object","properties":{},"additionalProperties":false}"""),
+        ["read_channel"] = ("Read text from one eligible channel by string ID. Uses the requested period or up to 20 recent messages in this session.",
+            """{"type":"object","properties":{"channel":{"type":"string"}},"required":["channel"]}"""),
+        ["summarize_channels"] = ("Get independent digests for the requested period in all eligible channels. Omit ids for all, otherwise select exact IDs from list_channels. One call.",
+            """{"type":"object","properties":{"ids":{"type":"array","maxItems":20,"items":{"type":"string"}}}}"""),
+        ["read_period"] = ("Read the explicit time interval shown in the current request, including earlier channel messages before this chat session. One call fetches all pages within budget.",
+            """{"type":"object","properties":{},"additionalProperties":false}"""),
+        ["read_history"] = ("Read the next older page of this Discord channel before the question, up to 20 messages, newest page first. Call again for older pages.",
+            """{"type":"object","properties":{}}"""),
+        ["read_messages"] = ("Read specific Discord messages in this channel, including file names and exact message links. Use string IDs.",
+            """{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5}},"required":["ids"]}"""),
+        ["inspect_images"] = ("View 1-10 images together, in one numbered sheet. Each file is 'messageID:fileNumber', 1-based. Select one for detail.",
+            """{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":10}},"required":["files"]}"""),
+        ["open_video"] = ("Analyze a video or GIF from channel history. File is 'messageID:fileNumber', 1-based. Makes this video active.",
+            """{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}"""),
+        ["identify_music"] = ("Try to match music in up to 10 seconds starting at start (seconds). Select a different segment if needed.",
+            """{"type":"object","properties":{"video":{"type":"integer","minimum":1,"maximum":2},"start":{"type":"number","minimum":0}},"required":["video","start"]}"""),
+        ["inspect_video"] = ("Inspect one interval (start, end) or frame (time) in seconds. Optional region: tl, tr, bl, br.",
+            """
+            {"type":"object","properties":{
+              "video":{"type":"integer","minimum":1,"maximum":2},
+              "mode":{"type":"string","enum":["interval","frame"]},
+              "start":{"type":"number"},"end":{"type":"number"},"time":{"type":"number"},
+              "region":{"type":"string","enum":["tl","tr","bl","br"]}},"required":["video","mode"]}
+            """)
+    };
+
+    internal static void AddTools(JsonObject request, bool responses, int active, IEnumerable<string> names)
+    {
+        var tools = (request["tools"] ??= new JsonArray()).AsArray();
+        foreach (var name in names)
         {
-            ["name"] = "inspect_video",
-            ["description"] = $"Inspect one interval (start, end) or frame (time) in seconds. Active video: {active}. One read per turn. Optional region: tl, tr, bl, br.",
-            ["strict"] = false,
-            ["parameters"] = JsonNode.Parse("""
-                {"type":"object","properties":{
-                  "video":{"type":"integer","minimum":1,"maximum":2},
-                  "mode":{"type":"string","enum":["interval","frame"]},
-                  "start":{"type":"number"},"end":{"type":"number"},"time":{"type":"number"},
-                  "region":{"type":"string","enum":["tl","tr","bl","br"]}
-                },"required":["video","mode"],"additionalProperties":false}
-                """)
-        };
-        if (responses)
-        {
-            function["type"] = "function";
-            request["tools"]!.AsArray().Add(function);
-        }
-        else
-        {
-            request["tools"] = new JsonArray(new JsonObject { ["type"] = "function", ["function"] = function });
+            var (description, schema) = _chatTools[name];
+            var function = new JsonObject
+            {
+                ["name"] = name,
+                ["description"] = description + (name is "inspect_video" or "identify_music" ? $" Active video: {active}." : ""),
+                ["strict"] = false,
+                ["parameters"] = JsonNode.Parse(schema)
+            };
+
+            if (responses)
+            {
+                function["type"] = "function";
+                tools.Add(function);
+            }
+            else
+            {
+                tools.Add(new JsonObject { ["type"] = "function", ["function"] = function });
+            }
         }
 
         request["parallel_tool_calls"] = false;
-        return request;
     }
 
-    internal static (JsonNode Item, string Arguments)? ReadCall(string json, bool responses)
+    internal static (JsonNode Item, string Name, string Arguments)? ReadCall(string json, bool responses)
     {
         var body = JsonNode.Parse(json);
         var calls = responses ? body?["output"] : body?["choices"]?.AsArray().FirstOrDefault()?["message"]?["tool_calls"];
@@ -108,20 +139,19 @@ public static partial class ChatGptClient
         {
             var fn = responses ? item : item["function"];
             if (item["type"]?.GetValue<string>() == (responses ? "function_call" : "function") &&
-                fn?["name"]?.GetValue<string>() == "inspect_video" &&
+                fn?["name"]?.GetValue<string>() is { } name && _chatTools.ContainsKey(name) &&
                 item[responses ? "call_id" : "id"]?.GetValue<string>() is { Length: > 0 } &&
                 fn["arguments"]?.GetValue<string>() is { Length: <= 1024 } args)
             {
-                return (item, args);
+                return (item, name, args);
             }
         }
 
         return null;
     }
 
-    internal static string ContinueInspection(string json, bool responses, JsonNode call, ChatTurn extra)
+    internal static void ContinueInspection(JsonObject request, bool responses, JsonNode call, ChatTurn extra)
     {
-        var request = JsonNode.Parse(json)!.AsObject();
         var messages = request[responses ? "input" : "messages"]!.AsArray();
         // В ответе инструмента передаём текст, изображение идёт отдельным блоком для совместимости с обоими API.
         if (responses)
@@ -158,7 +188,5 @@ public static partial class ChatGptClient
             messages.Add(responses ? JsonSerializer.SerializeToNode(ToResponsesInputMessage(view), _jsonOptions)
                 : JsonSerializer.SerializeToNode(ToApiMessage(view), _jsonOptions));
         }
-
-        return request.ToJsonString();
     }
 }

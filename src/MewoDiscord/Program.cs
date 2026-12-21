@@ -1,5 +1,6 @@
 using Discord;
 using Discord.Interactions;
+using Discord.Rest;
 using Discord.WebSocket;
 
 using Serilog;
@@ -29,6 +30,28 @@ internal class Program
 
     private static readonly Type[] _chatGptCommandModules = [typeof(ChatGptAuthCommands), typeof(ChatGptSessionCommands)];
 
+    internal static bool GuildMembersEnabled { get; private set; }
+
+    internal static bool CanRequestMembers(ApplicationFlags flags) =>
+        (flags & (ApplicationFlags.GatewayGuildMembers | ApplicationFlags.GatewayGuildMembersLimited)) != 0;
+
+    private static async Task<bool> MembersAvailableAsync()
+    {
+        try
+        {
+            // Gateway закрывает соединение при запросе неразрешённого интента.
+            using var rest = new DiscordRestClient();
+            await rest.LoginAsync(TokenType.Bot, AppConfig.BotToken);
+            var app = await rest.GetApplicationInfoAsync(new RequestOptions { Timeout = 8000, RetryMode = RetryMode.AlwaysFail });
+            return CanRequestMembers(app.Flags);
+        }
+        catch (Exception ex)
+        {
+            BotLogger.Warning("Не удалось проверить доступ к участникам Discord ({ErrorType})", ex.GetType().Name);
+            return false;
+        }
+    }
+
     private static async Task Main(string[] args)
     {
         if (args is ["--analyze-audio", var pcm, var models, var sounds])
@@ -50,9 +73,17 @@ internal class Program
             return;
         }
 
+        GuildMembersEnabled = AppConfig.UseChatGpt && await MembersAvailableAsync();
+        if (AppConfig.UseChatGpt && !GuildMembersEnabled)
+        {
+            BotLogger.Warning("Сводки по нескольким каналам отключены. Проверьте Server Members Intent");
+        }
+
         var config = new DiscordSocketConfig
         {
-            GatewayIntents = GatewayIntents.AllUnprivileged | GatewayIntents.MessageContent,
+            GatewayIntents = GatewayIntents.AllUnprivileged | GatewayIntents.MessageContent |
+                (GuildMembersEnabled ? GatewayIntents.GuildMembers : GatewayIntents.None),
+            AlwaysDownloadUsers = GuildMembersEnabled,
             MessageCacheSize = 100
         };
 

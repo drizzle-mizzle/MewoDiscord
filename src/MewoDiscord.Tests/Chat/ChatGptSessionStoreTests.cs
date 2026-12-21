@@ -59,6 +59,21 @@ public class ChatGptSessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void МеткиИсточниковПереживаютПерезапускНеПопадаяВНовыйДиалог()
+    {
+        var entry = ChatGptSessionStore.Create(1, 2, 100);
+        entry.Runtime.Commit(new("user", "[tile 1: 120:2]", []), new("Hellsing[[file:120:2]]", []));
+        ChatGptSessionStore.Rebind(entry, 200);
+        ChatGptSessionStore.Load();
+        var restored = ChatGptSessionStore.FindByMessageId(200)!;
+        Assert.Equal("Hellsing[[file:120:2]]", restored.Runtime.History[1].Text);
+        var fresh = ChatGptSessionStore.Create(1, 2, 300);
+        Assert.Empty(fresh.Runtime.History);
+        Assert.Equal(300UL, fresh.StartMessageId);
+        Assert.Equal(200UL, ChatGptSessionStore.ParseIndexLine("old|1|2|200|2026-01-01T00:00:00Z")!.StartMessageId);
+    }
+
+    [Fact]
     public void Gpt_СессияСохраняетсяИЗагружается()
     {
         var entry = ChatGptSessionStore.Create(1, 2, 100);
@@ -74,6 +89,7 @@ public class ChatGptSessionStoreTests : IDisposable
         Assert.Equal(entry.Id, restored.Id);
         Assert.Equal(1ul, restored.GuildId);
         Assert.Equal(2ul, restored.ChannelId);
+        Assert.Equal(100ul, restored.StartMessageId);
         Assert.Single(restored.Runtime.History);
         Assert.Equal("нарисуй кота", restored.Runtime.History[0].Text);
         Assert.NotNull(restored.Runtime.LastImage);

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using MewoDiscord.Chat.History;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
 using MewoDiscord.Media.Analysis;
@@ -29,7 +30,11 @@ public static class ChatGptSessionStore
 
         public required ulong ChannelId { get; init; }
 
+        internal ulong StartMessageId { get; set; }
+
         public ulong LastMessageId { get; internal set; }
+
+        internal ChannelActivityLog Activity { get; } = new();
 
         internal List<ulong> RecentMessageIds { get; } = [];
 
@@ -100,6 +105,7 @@ public static class ChatGptSessionStore
                 Id = Guid.NewGuid().ToString("N"),
                 GuildId = guildId,
                 ChannelId = channelId,
+                StartMessageId = messageId,
                 LastMessageId = messageId,
                 UpdatedAtUtc = NextStamp()
             };
@@ -252,6 +258,7 @@ public static class ChatGptSessionStore
             Id = parts[0],
             GuildId = guildId,
             ChannelId = channelId,
+            StartMessageId = messageId,
             LastMessageId = messageId,
             UpdatedAtUtc = updatedAt
         };
@@ -307,6 +314,7 @@ public static class ChatGptSessionStore
         {
             var dto = new SessionFileDto
             {
+                StartMessageId = entry.StartMessageId,
                 Videos = entry.Runtime.Videos,
                 TotalTurns = entry.Runtime.TotalTurns,
                 Turns = [.. entry.Runtime.History.Select(t => new TurnDto { Role = t.Role, Text = t.Text, Images = [.. t.ImageDataUrls] })],
@@ -353,6 +361,12 @@ public static class ChatGptSessionStore
             if (dto == null)
             {
                 return;
+            }
+
+            // Для старых сессий нижняя граница — последний известный ответ на момент обновления.
+            if (dto.StartMessageId > 0 && dto.StartMessageId <= entry.LastMessageId)
+            {
+                entry.StartMessageId = dto.StartMessageId;
             }
 
             if (dto.Videos is { Sources.Length: > 0 and <= 2 } videos &&
@@ -404,6 +418,8 @@ public static class ChatGptSessionStore
 
     private class SessionFileDto
     {
+        public ulong StartMessageId { get; init; }
+
         public int TotalTurns { get; init; }
 
         public List<TurnDto>? Turns { get; init; }

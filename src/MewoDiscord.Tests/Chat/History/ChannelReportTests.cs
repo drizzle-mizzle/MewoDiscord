@@ -1,0 +1,220 @@
+using Discord;
+using MewoDiscord.Chat;
+using MewoDiscord.Chat.History;
+using MewoDiscord.Chat.Proxy;
+using static MewoDiscord.Chat.Proxy.ChatGptClient;
+
+namespace MewoDiscord.Tests.Chat.History;
+
+[Trait("Category", "Offline")]
+public class ChannelReportTests
+{
+    private const string Query = "сделай сводку чата за июль во всех каналах";
+    private const string Preview = "я хочу тебя попросить сделать сводку чата из всех публичных каналов, какие каналы ты в неё включишь?";
+    private static readonly DateTimeOffset _now = new(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ОбщаяСводкаЗаменяетЛокальныйПросмотрИДоступнаВОбоихAPI(bool responses)
+    {
+        var reports = new ChannelReports(() => Channels(2), _ => true, (id, _) => History(id, 1),
+            (_, _) => Task.FromResult("digest"), Query);
+        var tools = Tools(reports);
+        Assert.DoesNotContain("read_period", tools.Available());
+        Assert.Contains("2026-07-01", tools.Hint);
+        var turn = new ChatTurn("user", Query, []);
+        var request = responses ? BuildResponsesRequestJson("m", 100, [], turn) : BuildChatRequestJson("m", 100, [], turn);
+        var calls = 0;
+        var answer = await PostWithInspectionAsync(responses ? "/v1/responses" : "/v1/chat/completions", request, tools, json =>
+        {
+            if (++calls == 1)
+            {
+                Assert.Contains("summarize_channels", json);
+                Assert.Contains("read_channel", json);
+                Assert.Contains("list_channels", json);
+                return Task.FromResult(new ProxyResponse(responses
+                    ? """{"output":[{"type":"function_call","call_id":"c","name":"summarize_channels","arguments":"{}"}]}"""
+                    : """{"choices":[{"message":{"tool_calls":[{"id":"c","type":"function","function":{"name":"summarize_channels","arguments":"{}"}}]}}]}"""));
+            }
+
+            Assert.Contains("digest", json);
+            Assert.Contains("channel reports: 2", json);
+            Assert.DoesNotContain("data-", json);
+            return Task.FromResult(new ProxyResponse("answer"));
+        });
+        Assert.Equal("answer", answer.Body);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task ПредпросмотрНеЧитаетКаналыИНеЗапускаетМодели()
+    {
+        var reports = new ChannelReports(() => Channels(3), id => id != 2, NeverOpen, NeverSummarize, Preview);
+        Assert.True(ChannelReports.PublicOnly(Preview));
+        Assert.False(ChannelReports.PublicOnly(Query));
+        Assert.True(reports.PreviewOnly);
+        var tools = Tools(reports);
+        Assert.Equal(["list_channels"], tools.Available());
+        var result = await tools.ExecuteAsync("list_channels", "{}");
+        Assert.Contains("channel-1", result.Text);
+        Assert.DoesNotContain("channel-2", result.Text);
+        Assert.Contains("channel-3", result.Text);
+        Assert.Contains("unavailable", (await tools.ExecuteAsync("summarize_channels", "{}")).Text);
+        var reply = ChatGptSessionHandler.PreviewChannels(reports);
+        Assert.Contains("<#1>", reply);
+        Assert.DoesNotContain("<#2>", reply);
+        Assert.Contains("<#3>", reply);
+        Assert.False(reports.Ran);
+    }
+
+    [Fact]
+    public async Task СписокУчастниковОбязателенДажеДляПредпросмотра()
+    {
+        var reports = new ChannelReports(() => throw new InvalidOperationException(), _ => true, NeverOpen,
+            NeverSummarize, Query, () => false);
+        Assert.True(reports.Explicit);
+        Assert.Empty(reports.Preview());
+        Assert.DoesNotContain("list_channels", Tools(reports).Available());
+        Assert.Contains("unavailable", await reports.SummarizeAsync([], 64000));
+        Assert.Contains("unavailable", await reports.ReadAsync("1", 4096));
+    }
+
+    [Fact]
+    public async Task ЗапрещённыйКаналНельзяПодставитьВручную()
+    {
+        var reports = new ChannelReports(() => Channels(3), id => id != 2, NeverOpen, NeverSummarize, Query);
+        Assert.Contains("unavailable", await reports.ReadAsync("2", 64000));
+        Assert.Contains("unavailable", await reports.ReadAsync("999", 64000));
+        Assert.Contains("unavailable", await reports.SummarizeAsync(["1", "99"], 64000));
+        Assert.False(reports.Ran);
+        var result = await reports.SummarizeAsync(["2"], 64000);
+        Assert.DoesNotContain("<#2>", result);
+        Assert.Equal(1, reports.Skipped);
+    }
+
+    [Fact]
+    public async Task ПрямоеЧтениеУказанногоКаналаНеЗапускаетСводки()
+    {
+        var reports = new ChannelReports(() => Channels(3), _ => true, (id, _) => History(id, 3), NeverSummarize, "что писали за июль в <#2>?");
+        Assert.Equal(2UL, Assert.Single(reports.Preview()).Id);
+        var tools = Tools(reports);
+        var result = await tools.ExecuteAsync("read_channel", """{"channel":"2"}""");
+        Assert.Contains("data-2", result.Text);
+        Assert.DoesNotContain("data-1", result.Text);
+        Assert.Contains("unavailable", (await tools.ExecuteAsync("read_channel", """{"channel":"3"}""")).Text);
+        Assert.DoesNotContain("data-2", tools.IncludeResults(new("user", "question", [])).Text);
+    }
+
+    [Fact]
+    public async Task СводкиИзолированыДваРаботникаПустыеКаналыПропускаются()
+    {
+        var current = 0;
+        var peak = 0;
+        var calls = 0;
+        var transcripts = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reports = new ChannelReports(() => Channels(5), _ => true, (id, _) => History(id, id == 5 ? 0 : 1),
+            async (text, token) =>
+            {
+                transcripts.Add(text);
+                Interlocked.Increment(ref calls);
+                var count = Interlocked.Increment(ref current);
+                if (count >= 2)
+                {
+                    Interlocked.Exchange(ref peak, count);
+                    ready.TrySetResult();
+                }
+
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(3), token);
+                Interlocked.Decrement(ref current);
+                return "short digest";
+            }, Query);
+        var tools = Tools(reports);
+        Assert.Contains("summarize_channels", tools.Available());
+        var result = await tools.ExecuteAsync("summarize_channels", "{}");
+        Assert.Equal(2, peak);
+        Assert.Equal(4, calls);
+        Assert.All(transcripts, text => Assert.Equal(2, text.Split("data-").Length));
+        Assert.Contains("short digest", result.Text);
+        Assert.Contains("[no messages]", result.Text);
+        Assert.DoesNotContain("data-", result.Text);
+        Assert.Empty(tools.Available());
+        Assert.Equal(0, reports.Skipped);
+        Assert.Equal(0, reports.Incomplete);
+        var original = new ChatTurn("user", Query, []);
+        Assert.Same(original, tools.IncludeResults(original));
+        Assert.DoesNotContain("short digest", original.Text);
+    }
+
+    [Fact]
+    public async Task ВременнаяОшибкаОдногоКаналаНеОтменяетОстальные()
+    {
+        var reports = new ChannelReports(() => Channels(3), _ => true, (id, _) =>
+            id == 3 ? throw new TimeoutException() : History(id, id == 1 ? 10 : 1, limit: 3),
+            (_, _) => Task.FromResult("ok"), Query);
+        var result = await reports.SummarizeAsync([], 64000);
+        Assert.Contains("<#1>, 3 messages, partial", result);
+        Assert.Contains("<#2>, 1 messages, complete", result);
+        Assert.DoesNotContain("<#3>", result);
+        Assert.Equal(1, reports.Skipped);
+        Assert.Equal(1, reports.Incomplete);
+    }
+
+    [Fact]
+    public async Task ИзменениеДоступаБлокируетПередачуИДоставку()
+    {
+        var denied = 0UL;
+        var reports = new ChannelReports(() => Channels(2), id => denied != id, (id, _) => History(id, 1),
+            (_, _) => Task.FromResult("ok"), Query);
+        await reports.SummarizeAsync([], 64000);
+        Assert.True(reports.CanDeliver);
+        denied = 1;
+        Assert.False(reports.CanDeliver);
+
+        var changed = new ChannelReports(() => Channels(1), _ => denied == 1, (id, _) =>
+        {
+            denied = 0;
+            return History(id, 1);
+        }, NeverSummarize, Query);
+        Assert.DoesNotContain("data-", await changed.SummarizeAsync([], 64000));
+        Assert.Equal(1, changed.Skipped);
+    }
+
+    [Fact]
+    public async Task ЛимитНаКаналыИЗапретПовторнойРассылки()
+    {
+        var opened = 0;
+        var reports = new ChannelReports(() => Channels(30), _ => true, (id, _) =>
+        {
+            Interlocked.Increment(ref opened);
+            return History(id, 0);
+        }, NeverSummarize, Query);
+        await reports.SummarizeAsync([], 64000);
+        Assert.Contains("unavailable", await reports.SummarizeAsync([], 64000));
+        Assert.Equal(ChannelReports.MaxChannels, opened);
+        Assert.Equal(30 - ChannelReports.MaxChannels, reports.Skipped);
+    }
+
+    private static ChatTools Tools(ChannelReports reports) => new(null,
+        new ChannelHistory(1, 2, 1, SnowflakeUtils.ToSnowflake(_now), 160, (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException(), clock: new(_now, TimeZoneInfo.Utc), query: Query)
+        { Reports = reports });
+
+    private static ReportChannel[] Channels(int count) =>
+        [.. Enumerable.Range(1, count).Select(i => new ReportChannel((ulong)i, $"channel-{i}"))];
+
+    private static ChannelHistory History(ulong channel, int count, int limit = 160)
+    {
+        var id = SnowflakeUtils.ToSnowflake(new DateTimeOffset(2026, 7, 5, 12, 0, 0, TimeSpan.Zero));
+        var entries = Enumerable.Range(1, count).Select(i => new ChannelMessage(id + (ulong)i, 5, "Alex",
+            $"data-{channel}", new ChatMedia(id + (ulong)i, [], null, false))).ToArray();
+        return new ChannelHistory(1, channel, 1, SnowflakeUtils.ToSnowflake(_now), limit,
+            (before, size) => Task.FromResult<IReadOnlyList<ChannelMessage>>([.. entries.Where(m => m.Id < before).Reverse().Take(size)]),
+            _ => throw new InvalidOperationException(), clock: new(_now, TimeZoneInfo.Utc), query: Query);
+    }
+
+    private static ChannelHistory NeverOpen(ulong id, CancellationToken token) => throw new InvalidOperationException();
+
+    private static Task<string> NeverSummarize(string transcript, CancellationToken token) => throw new InvalidOperationException();
+}

@@ -50,7 +50,7 @@ public class ChatGptSessionCommands : InteractionModuleBase<SocketInteractionCon
         var visible = await ChatGptSessionVisibility.FilterAsync(
             ChatGptSessionStore.All(),
             guild.Id,
-            channelId => ResolveAccess(guild, viewer, channelId),
+            channelId => ChatGptSessionVisibility.ResolveAccess(guild, viewer, channelId),
             channelId => IsPrivateThreadMemberAsync(channelId, viewer));
 
         BotLogger.LogCommand("/chatgpt sessions — {User}: доступно сессий {Count}", Context.User.Username, visible.Count);
@@ -87,31 +87,9 @@ public class ChatGptSessionCommands : InteractionModuleBase<SocketInteractionCon
         await FollowupAsync(embed: embed, ephemeral: true);
     }
 
-    private static ChatGptSessionVisibility.ChannelAccess? ResolveAccess(SocketGuild guild, IGuildUser viewer, ulong channelId)
-    {
-        var channel = guild.GetChannel(channelId);
-
-        if (channel is not IMessageChannel || !guild.IsConnected || viewer.RoleIds.Any(id => guild.GetRole(id) == null))
-        {
-            return null;
-        }
-
-        if (channel is SocketThreadChannel thread)
-        {
-            if (thread.ParentChannel is not { } parent || guild.GetChannel(parent.Id) is not { } currentParent)
-            {
-                return null;
-            }
-
-            return new ChatGptSessionVisibility.ChannelAccess(viewer.GetPermissions(currentParent), thread.Type);
-        }
-
-        return new ChatGptSessionVisibility.ChannelAccess(viewer.GetPermissions(channel), IsVoice: channel is IVoiceChannel);
-    }
-
     private async Task<bool> IsPrivateThreadMemberAsync(ulong channelId, IGuildUser viewer)
     {
-        // Без GuildMembers членство в приватном треде нужно проверить через REST.
+        // Полный список участников сервера не гарантирует полноту кэша приватной ветки.
         if (await Context.Client.Rest.GetChannelAsync(channelId) is not RestThreadChannel thread ||
             thread.GuildId != viewer.GuildId || thread.Type != ThreadType.PrivateThread)
         {

@@ -58,7 +58,7 @@ for the features you use.
   Discord receives at most one alert per category per minute. Local logs retain every failure.
   Set the channel ID to `0` to disable Discord logging.
   ChatGPT history and images are stored under `state/chatgpt_sessions/`.
-- **Time.** Set `LocalTimeZone` to an IANA time zone for cleanup commands and log timestamps.
+- **Time.** Set `LocalTimeZone` to an IANA time zone for chat dates, cleanup commands and logs.
 
 The bot reloads configuration, messages and action definitions on file changes. Restart after
 changing `BotToken`, `UseChatGpt` or `LogsChannelId`. Older channel keys without the `Id` suffix
@@ -82,6 +82,56 @@ optionally, `InstantModel` to models available through your proxy.
 - Attach a file and mention the bot, for example `@бот обрежь справа 10%`.
 - Add a YouTube link to `@бот скачай с 1:00 до 1:30`. Some streams require a full download.
 - Try `@бот добавь @другу шляпу` to edit a profile picture.
+
+### Channel history
+
+Mention Mewo or reply to its latest answer and ask about the conversation, for example
+`Он прав?` or `Из какого аниме он кидал картинки?`. Ask `Покажи сообщение с Hellsing`
+to get a Discord link and file numbers.
+
+Mewo sends a count of recent messages, files and authors to the model. The count is
+approximate after restarts and long gaps. The model can request earlier messages in
+pages of 20, read individual messages and select images, GIFs or videos. Up to ten
+images fit on one numbered sheet. A single image can be requested for closer inspection.
+
+Both the requester and Mewo need Read Message History. Ordinary browsing stays in
+the current channel and starts at session creation or the last saved bot reply
+for older sessions. Direct replies and explicit time ranges can reach earlier messages.
+Requested pages go to the AI provider for this turn. Selected media previews and
+source references stay in the session history.
+
+Ask for a recap with “Что обсуждали за последний час?”, “Сделай сводку с начала декабря”
+or “О чём говорили вчера с 10:00 до 12:00?”. Mewo uses the time of your message and
+the configured time zone. It reads backward from the end of the range in batches of
+up to 100. If it cannot cover the full period, the reply includes the oldest message
+time it reached.
+
+Set `ChannelHistoryLimit` under `[CHATGPT_SETTINGS]` to change the number of messages
+the model can page through per turn (default 160, maximum 200). Set it to 0 to disable
+channel lookups. Each turn allows up to 12 tool calls. Tool results use up to 64 KiB
+of the 256 KiB text budget. Contact sheets count toward the eight-image limit.
+
+### Multi-channel reports
+
+Enable **Server Members Intent** in the [Discord Developer Portal](https://discord.com/developers/applications)
+under **Bot → Privileged Gateway Intents** and restart Mewo. Mewo checks the application flags
+at startup and keeps a local member list. Without the intent or a complete member list,
+cross-channel reads are unavailable. Single-channel chat still works.
+
+- `Какие каналы ты включишь в сводку?` lists eligible channels without reading messages.
+- `Сделай сводку за июль во всех каналах` combines independent channel summaries.
+- `О чём вчера говорили в #general?` reads one channel. Mention channels to limit the scope.
+
+Every member who can see the reply must be able to view the source and read its history.
+Mewo checks effective permissions, including roles and individual overrides. Asking for
+public channels explicitly requires access for every server member. Sources are text
+and announcement channels on the same server. Age-restricted sources require an
+age-restricted destination.
+
+Mewo processes up to 20 channels per report, two at a time, with a 90-second deadline.
+Each channel gets its own message limit and a 32 KiB text budget. For each nonempty
+channel the instant model produces a short digest without downloading attachments.
+The main model combines these digests. The reply flags partial or skipped channels.
 
 ### Video and audio
 
@@ -115,6 +165,8 @@ When YAMNet detects music, Mewo automatically tries to identify one track per tu
 It sends a fingerprint of up to 10 seconds of audio to Shazam through
 [ShazamIO](https://github.com/shazamio/ShazamIO). Audio stays on the host. This unofficial
 client needs no API key. Matches and service availability are not guaranteed.
+If the first attempt fails, ask about a different part of the track. Mewo can check
+another segment on a later turn, even if it has already analyzed the audio.
 
 Docker includes the Python worker. For a local setup, install `shazamio==0.9.0` in a Python
 virtual environment and set `MusicPythonPath` in `[MEDIA]` to its interpreter. To keep sound

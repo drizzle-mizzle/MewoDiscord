@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MewoDiscord.Chat;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Media.Analysis;
@@ -42,7 +43,8 @@ public class VideoToolTests
     {
         var input = new ChatTurn("user", "Что там?", []);
         var json = responses ? BuildResponsesRequestJson("m", 100, [], input) : BuildChatRequestJson("m", 100, [], input);
-        var request = AddVideoTool(json, responses, 1);
+        var request = JsonNode.Parse(json)!.AsObject();
+        AddTools(request, responses, 1, ["inspect_video"]);
         Assert.Contains("inspect_video", request.ToJsonString());
         var reply = responses
             ? """{"output":[{"type":"function_call","call_id":"c1","name":"inspect_video","arguments":"{}"}]}"""
@@ -50,8 +52,9 @@ public class VideoToolTests
         var call = ReadCall(reply, responses);
         Assert.NotNull(call);
         Assert.Equal("{}", call.Value.Arguments);
-        var next = ContinueInspection(json, responses, call.Value.Item, new("user", "frame", ["data:image/jpeg;base64,AQ=="]));
-        using var parsed = JsonDocument.Parse(next);
+        var next = JsonNode.Parse(json)!.AsObject();
+        ContinueInspection(next, responses, call.Value.Item, new("user", "frame", ["data:image/jpeg;base64,AQ=="]));
+        using var parsed = JsonDocument.Parse(next.ToJsonString());
         var root = parsed.RootElement;
         var messages = root.GetProperty(responses ? "input" : "messages");
         Assert.Equal(4, messages.GetArrayLength());
@@ -75,7 +78,9 @@ public class VideoToolTests
         var call = ReadCall(output, true);
         Assert.NotNull(call);
         var extra = new ChatTurn("user", "result", []);
-        using var next = JsonDocument.Parse(ContinueInspection(request, true, call.Value.Item, extra));
+        var node = JsonNode.Parse(request)!.AsObject();
+        ContinueInspection(node, true, call.Value.Item, extra);
+        using var next = JsonDocument.Parse(node.ToJsonString());
         var input = next.RootElement.GetProperty("input");
         Assert.Equal("opaque", input[1].GetProperty("encrypted_content").GetString());
         Assert.Equal("fc_test", input[2].GetProperty("id").GetString());

@@ -13,6 +13,13 @@ public static class MessageHandler
 
     public static Task HandleMessageAsync(SocketMessage message, DiscordSocketRestClient rest)
     {
+        if (AppConfig.UseChatGpt && AppConfig.ChatGptSettings.ChannelHistoryLimit > 0 &&
+            message is SocketUserMessage && ChatGptSessionStore.FindLastActive(message.Channel.Id) is { } session)
+        {
+            var files = message.Embeds.Count + message.Components.Count == 0 ? message.Attachments.Count : ChatMedia.Read(message).Files.Count;
+            session.Activity.Record(new(message.Id, message.Author.Id, files));
+        }
+
         if (message.Author.IsBot || message is not SocketUserMessage userMessage)
         {
             return Task.CompletedTask;

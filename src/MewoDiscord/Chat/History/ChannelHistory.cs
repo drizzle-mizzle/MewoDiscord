@@ -1,0 +1,199 @@
+using System.Globalization;
+using Discord;
+using Discord.Rest;
+using Discord.WebSocket;
+using MewoDiscord.Chat.Proxy;
+using MewoDiscord.Infrastructure;
+using MewoDiscord.Media.Analysis;
+using static MewoDiscord.Chat.Proxy.ChatGptClient;
+
+namespace MewoDiscord.Chat.History;
+
+internal sealed partial class ChannelHistory(
+    ulong guildId, ulong channelId, ulong start, ulong current, int limit,
+    Func<ulong, int, Task<IReadOnlyList<ChannelMessage>>> page,
+    Func<ulong, Task<ChannelMessage?>> message,
+    ChannelActivity[]? activity = null, HttpClient? client = null, ChannelClock? clock = null, string query = "")
+{
+    internal const int PageSize = 20;
+    private readonly Dictionary<ulong, ChannelMessage?> _messages = [];
+    private readonly VideoDownloadBudget _downloads = new(MaxInputFileBytes);
+    private readonly ulong _current = current;
+    private ulong _before = current;
+    private int _remaining = limit;
+    private bool _end;
+    private int _lookups = 10;
+    private int _images = 12;
+    private int _sheets = 2;
+
+    internal ChannelReports? Reports { get; init; }
+
+    internal ChannelClock? Clock => clock;
+
+    internal string Hint => ChannelActivity.Summary(activity ?? [], _before);
+
+    internal bool More => !_end && _remaining > 0 && _before > start;
+
+    internal bool CanInspect => _images > 0 && _sheets > 0 && _downloads.Remaining > 0;
+
+    internal static async Task<ChannelHistory?> CreateAsync(SocketUserMessage request, SocketGuild guild,
+        DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry session)
+    {
+        var count = AppConfig.ChatGptSettings.ChannelHistoryLimit;
+        var id = request.Channel.Id;
+        if (count == 0 || session.GuildId != guild.Id || session.ChannelId != id ||
+            session.StartMessageId == 0 || request.Id <= session.StartMessageId ||
+            request.Author is not IGuildUser viewer || viewer.GuildId != guild.Id ||
+            ChatGptSessionVisibility.ResolveAccess(guild, guild.CurrentUser, id) is not { Permissions.ReadMessageHistory: true } ||
+            !await ChatGptSessionVisibility.CanReadAsync(id, key => ChatGptSessionVisibility.ResolveAccess(guild, viewer, key),
+                async key => await rest.GetChannelAsync(key, new RequestOptions { Timeout = 5000, RetryMode = RetryMode.AlwaysFail }) is RestThreadChannel thread &&
+                    thread.GuildId == guild.Id && (await thread.GetUserAsync(viewer.Id))?.Id == viewer.Id))
+        {
+            return null;
+        }
+
+        var cached = request.Channel.GetCachedMessages(request.Id, Direction.Before, 100);
+        var recent = cached.Where(item => item.Id > session.LastMessageId && item.Id < request.Id)
+            .Select(item => new ChannelActivity(item.Id, item.Author.Id, ChatMedia.Read(item).Files.Count))
+            .Concat(session.Activity.Since(session.LastMessageId)).DistinctBy(item => item.Message).ToArray();
+        var clock = ChannelClock.At(request.Timestamp);
+        var reports = ChannelReports.Create(guild, viewer, id, request.Content, (target, allowed, token) =>
+            ForChannel(target, allowed, token, null, null));
+        return ForChannel(id, _ => true, CancellationToken.None, recent, reports);
+
+        ChannelHistory ForChannel(ulong target, Func<RestGuildChannel, bool> allowed, CancellationToken token,
+            ChannelActivity[]? activity, ChannelReports? crossChannel)
+        {
+            RestGuildChannel? channel = null;
+            var options = new RequestOptions { Timeout = 5000, RetryMode = RetryMode.AlwaysFail, CancelToken = token };
+            return new ChannelHistory(guild.Id, target, session.StartMessageId, request.Id, count, PageAsync, MessageAsync, activity,
+                clock: clock, query: request.Content)
+            { Reports = crossChannel };
+
+            async Task<IRestMessageChannel> ChannelAsync()
+            {
+                channel ??= await rest.GetChannelAsync(target, options) as RestGuildChannel;
+                if (channel is not IRestMessageChannel messages || channel.Id != target || channel.GuildId != guild.Id || !allowed(channel))
+                {
+                    throw new InvalidOperationException();
+                }
+
+                return messages;
+            }
+
+            async Task<IReadOnlyList<ChannelMessage>> PageAsync(ulong before, int size)
+            {
+                var source = await ChannelAsync();
+                var items = await source.GetMessagesAsync(before, Direction.Before, size, options).FlattenAsync();
+                return [.. items.Where(item => item.Channel.Id == target && item.Id < before)
+                    .Select(item => ChannelMessage.Read(item, guild))];
+            }
+
+            async Task<ChannelMessage?> MessageAsync(ulong key)
+            {
+                var source = await ChannelAsync();
+                var item = await source.GetMessageAsync(key, options);
+                return item?.Channel.Id == target && item.Id == key ? ChannelMessage.Read(item, guild) : null;
+            }
+        }
+    }
+
+    internal async Task<string> ReadPageAsync()
+    {
+        if (!More)
+        {
+            return "[history exhausted]";
+        }
+
+        var count = Math.Min(PageSize, _remaining);
+        var items = (await page(_before, count)).Where(item => item.Id > start && item.Id < _before)
+            .DistinctBy(item => item.Id).OrderByDescending(item => item.Id).Take(count).ToArray();
+        _end = items.Length < count;
+        _remaining -= items.Length;
+        foreach (var item in items)
+        {
+            _messages[item.Id] = item;
+            _before = item.Id;
+        }
+
+        var status = More ? $"up to {_remaining} older messages allowed" : "end or limit";
+        return $"[channel history: {items.Length} messages, oldest first; {status}]\n{Hint}\n" +
+            string.Join('\n', items.Reverse().Select(item => item.Describe(false, clock)));
+    }
+
+    internal async Task<string> ReadMessagesAsync(string[] ids)
+    {
+        if (ids.Length is < 1 or > 5)
+        {
+            return "[select 1 to 5 message IDs]";
+        }
+
+        var rows = new List<string>();
+        foreach (var key in ids.Distinct())
+        {
+            rows.Add(await FindAsync(key) is { } item
+                ? $"{item.Describe(true, clock)}\n[link: https://discord.com/channels/{guildId}/{channelId}/{item.Id}]"
+                : "[message unavailable]");
+        }
+
+        return string.Join('\n', rows);
+    }
+
+    internal async Task<(ChannelMessage Message, int Index, ChatMediaFile File)?> FileAsync(string key)
+    {
+        if (key.Split(':') is [var id, var number] && int.TryParse(number, NumberStyles.None,
+            CultureInfo.InvariantCulture, out var index) && index is >= 1 and <= 10 &&
+            await FindAsync(id) is { } item && index <= item.Media.Files.Count)
+        {
+            return (item, index, item.Media.Files[index - 1]);
+        }
+
+        return null;
+    }
+
+    internal async Task<ChatTurn> InspectAsync(string[] keys, ChatInputBudget budget)
+    {
+        if (!CanInspect || keys.Length is < 1 or > 10 || keys.Length > _images || budget.Available(true) == 0)
+        {
+            return new("user", "[image selection exceeds limit]", []);
+        }
+
+        _sheets--;
+        _images -= keys.Length;
+        var selected = new List<SheetImage>();
+        foreach (var key in keys.Distinct())
+        {
+            if (await FileAsync(key) is { } source && ChannelMessage.IsImage(source.File) && source.File.Available)
+            {
+                selected.Add(new(source.Message.Id, source.Index, source.File.Url));
+            }
+        }
+
+        var sheet = selected.Count == 0 ? null : await ImageSheet.RenderAsync(selected, client ?? MediaDownload.ChatHttp, _downloads);
+        if (sheet == null || !budget.TryAdd(sheet.Jpeg.Length, true))
+        {
+            return new("user", "[images unavailable]", []);
+        }
+
+        var cells = sheet.Cells.Select((cell, index) => $"[tile {index + 1}: {cell.MessageId}:{cell.Number}]");
+        var caption = $"[image sheet, row-major, {sheet.Columns} columns; only listed files loaded]\n" + string.Join('\n', cells);
+        return new("user", caption, [BuildDataUrl("image/jpeg", sheet.Jpeg)]);
+    }
+
+    private async Task<ChannelMessage?> FindAsync(string key)
+    {
+        if (!ulong.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id >= _current)
+        {
+            return null;
+        }
+
+        if (!_messages.TryGetValue(id, out var item) && id > start && _lookups > 0)
+        {
+            _lookups--;
+            var fetched = await message(id);
+            _messages[id] = item = fetched?.Id == id ? fetched : null;
+        }
+
+        return item;
+    }
+}

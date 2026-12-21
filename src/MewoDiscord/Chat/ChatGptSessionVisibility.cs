@@ -1,6 +1,7 @@
 using System.Net;
 using Discord;
 using Discord.Net;
+using Discord.WebSocket;
 
 using MewoDiscord.Infrastructure;
 
@@ -41,7 +42,29 @@ internal static class ChatGptSessionVisibility
         return visible;
     }
 
-    private static async Task<bool> CanReadAsync(
+    internal static ChannelAccess? ResolveAccess(SocketGuild guild, IGuildUser viewer, ulong channelId)
+    {
+        var channel = guild.GetChannel(channelId);
+
+        if (channel is not IMessageChannel || !guild.IsConnected || viewer.RoleIds.Any(id => guild.GetRole(id) == null))
+        {
+            return null;
+        }
+
+        if (channel is SocketThreadChannel thread)
+        {
+            if (thread.ParentChannel is not { } parent || guild.GetChannel(parent.Id) is not { } currentParent)
+            {
+                return null;
+            }
+
+            return new ChannelAccess(viewer.GetPermissions(currentParent), thread.Type);
+        }
+
+        return new ChannelAccess(viewer.GetPermissions(channel), IsVoice: channel is IVoiceChannel);
+    }
+
+    internal static async Task<bool> CanReadAsync(
         ulong channelId,
         Func<ulong, ChannelAccess?> resolveAccess,
         Func<ulong, Task<bool>> isPrivateThreadMember)
@@ -68,7 +91,7 @@ internal static class ChatGptSessionVisibility
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось проверить доступ к каналу для списка сессий ChatGPT ({Error})", ex.GetType().Name);
+            BotLogger.Warning("Не удалось проверить доступ к истории канала ChatGPT ({Error})", ex.GetType().Name);
             return false;
         }
     }

@@ -229,6 +229,24 @@ public static class BotMessages
     public static string InteractionFailed() =>
         Format(nameof(InteractionFailed));
 
+    public static string ChatGptChannelList(string channels) =>
+        Format(nameof(ChatGptChannelList), ("{channels}", channels));
+
+    public static string ChatGptMembersUnavailable() => Format(nameof(ChatGptMembersUnavailable));
+
+    public static string ChatGptNoChannels() => Format(nameof(ChatGptNoChannels));
+
+    public static string ChatGptReportLimits(string count) =>
+        Format(nameof(ChatGptReportLimits), ("{count}", count));
+
+    public static string ChatGptChangedAccess() => Format(nameof(ChatGptChangedAccess));
+
+    public static string ChatGptIncompleteReport(string partial, string skipped) =>
+        Format(nameof(ChatGptIncompleteReport), ("{partial}", partial), ("{skipped}", skipped));
+
+    public static string ChatGptPartialHistory(string oldest) =>
+        Format(nameof(ChatGptPartialHistory), ("{oldest}", oldest));
+
     public static string ChatGptInterrupted() =>
         Format(nameof(ChatGptInterrupted));
 

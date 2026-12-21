@@ -12,7 +12,7 @@ internal static class VideoAnalyzer
 
     internal static async Task<VideoView> AnalyzeAsync(
         VideoSource source, VideoCache cache, VideoDownloadBudget budget, string query, VideoWindow? requested,
-        Func<string, long, Task<string?>> download)
+        Func<string, long, Task<string?>> download, bool musicOnly = false)
     {
         try
         {
@@ -32,7 +32,7 @@ internal static class VideoAnalyzer
             var path = cache.Find(source, DateTime.UtcNow);
             if (path != null && new FileInfo(path).Length <= limit)
             {
-                return await InspectAsync(workspace, path, source, query, requested);
+                return await InspectAsync(workspace, path, source, query, requested, musicOnly);
             }
 
             var maxBytes = Math.Min(Math.Min(limit, available - 16 * 1024 * 1024), budget.Remaining);
@@ -47,7 +47,7 @@ internal static class VideoAnalyzer
                 return new(source, error);
             }
 
-            var view = await InspectAsync(workspace, path, source, query, requested);
+            var view = await InspectAsync(workspace, path, source, query, requested, musicOnly);
             if (view.Source.Duration > 0 && view.Summary != "unsupported video")
             {
                 cache.Store(source, path, DateTime.UtcNow);
@@ -63,7 +63,7 @@ internal static class VideoAnalyzer
     }
 
     internal static async Task<VideoView> InspectAsync(
-        MediaWorkspace workspace, string path, VideoSource source, string query, VideoWindow? requested)
+        MediaWorkspace workspace, string path, VideoSource source, string query, VideoWindow? requested, bool musicOnly = false)
     {
         var info = await FfmpegRunner.ProbeAsync(path, restrictFormats: true);
         if (info?.Video?.Codec is "apng" or "webp" or "gif" && info.DurationSeconds <= 0)
@@ -84,6 +84,13 @@ internal static class VideoAnalyzer
         if (!window.ValidFor(duration))
         {
             return new(source, $"choose a valid interval up to {VideoWindow.MaxSeconds}s");
+        }
+
+        if (musicOnly)
+        {
+            var audio = await VideoStoryboard.AudioAsync(workspace, path, window,
+                AppConfig.MediaSettings.AudioModelsDirectory, AppConfig.MediaSettings.AnalyzeSounds);
+            return new VideoView(source, audio.Status, Sample: audio.Sample);
         }
 
         var image = await VideoStoryboard.RenderAsync(workspace, path, info, window, selection == null);

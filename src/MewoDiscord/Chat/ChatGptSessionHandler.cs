@@ -3,6 +3,7 @@ using Discord;
 using Discord.Rest;
 using Discord.WebSocket;
 using MewoDiscord.Actions;
+using MewoDiscord.Chat.History;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
@@ -19,7 +20,7 @@ public static partial class ChatGptSessionHandler
         IReadOnlyList<ChatGptClient.InputFile> Files,
         ChatGptClient.ChatContext Context,
         IReadOnlyDictionary<string, ulong> Mentionable,
-        VideoTurn? Videos = null);
+        VideoTurn? Videos = null, ChannelHistory? History = null);
 
     public static async Task<bool> TryHandleAsync(SocketUserMessage message, DiscordSocketRestClient rest)
     {
@@ -140,6 +141,14 @@ public static partial class ChatGptSessionHandler
             List<ChatGptClient.InputFile> files = [];
             var budget = new ChatInputBudget();
             using var typing = message.Channel.EnterTypingState();
+            var history = guild == null ? null : await ChannelHistory.CreateAsync(message, guild, rest, entry);
+            if (history?.Reports is { PreviewOnly: true } or { Explicit: true, Ready: false })
+            {
+                var preview = BuildRequest(message, guild, null, replyToAssistant, current.Posts, text, files);
+                await RunTurnAsync(message.Channel, message.Id, entry, preview with { History = history });
+                return;
+            }
+
             var resolver = new ChatMediaResolver(async id =>
             {
                 var fresh = await FetchFreshAsync(rest, message.Channel.Id, id);
@@ -154,7 +163,9 @@ public static partial class ChatGptSessionHandler
                 await reader.ReadAsync(ChatMedia.Read(quoted), quoted: true, alreadyFresh: quoted is RestUserMessage);
             }
 
-            await videos.PrepareAsync(text, files, budget);
+            // Часы в сводке канала не относятся к предыдущему видео.
+            var videoQuery = history?.CanReadPeriod == true && text.Contains("сводк", StringComparison.OrdinalIgnoreCase) ? "" : text;
+            await videos.PrepareAsync(videoQuery, files, budget);
 
             if (text.Length == 0 && files.Count == 0 && current.Posts.Count == 0 && videos.Summary.Length == 0)
             {
@@ -165,7 +176,13 @@ public static partial class ChatGptSessionHandler
             BotLogger.LogAi(BotLogger.ChatGptThreadKey, "Сообщение в сессии {Id} от {User}", entry.Id, message.Author.Username);
 
             var request = BuildRequest(message, guild, quoted, replyToAssistant, current.Posts, text, files);
-            await RunTurnAsync(message.Channel, message.Id, entry, request with { Videos = videos });
+            if (history != null)
+            {
+                var ids = $"[message {message.Id}] [{history.Clock!.Timestamp}]" + (quoted == null ? "" : $" [quotes message {quoted.Id}]");
+                request = request with { Text = ids + "\n" + request.Text };
+            }
+
+            await RunTurnAsync(message.Channel, message.Id, entry, request with { Videos = videos, History = history });
         }
         finally
         {
@@ -242,15 +259,33 @@ public static partial class ChatGptSessionHandler
             turn = turn with { AllowCarryImage = false };
         }
 
-        var reply = await ChatGptClient.RequestAsync(entry.Runtime, turn, request.Context.BotName, request.Videos);
-        if (request.Videos?.Inspection != null)
+        var tools = new ChatTools(request.Videos, request.History, SnowflakeUtils.FromSnowflake(referenceMessageId));
+        var reports = request.History?.Reports;
+        if (reports is { Explicit: true, Ready: false })
         {
-            turn = ChatGptClient.WithInspection(turn, request.Videos.Inspection);
+            await ReplyAsync(channel, referenceMessageId, BotEmbeds.Warning(BotMessages.ChatGptMembersUnavailable()));
+            return null;
         }
 
-        turn = turn with { VideoUpdate = request.Videos?.Current };
+        var reply = reports?.PreviewOnly == true
+            ? new ChatGptClient.ChatReply(PreviewChannels(reports), [])
+            : await ChatGptClient.RequestAsync(entry.Runtime, turn, request.Context.BotName, tools);
+        if (reports?.CanDeliver == false)
+        {
+            await ReplyAsync(channel, referenceMessageId, BotEmbeds.Warning(BotMessages.ChatGptChangedAccess()));
+            return null;
+        }
 
-        if (reply.Text.Length == 0 && reply.Images.Count == 0)
+        if (reports is { Incomplete: > 0 } or { Skipped: > 0 })
+        {
+            var note = BotMessages.ChatGptIncompleteReport(reports.Incomplete.ToString(), reports.Skipped.ToString());
+            reply = reply with { Text = reply.Text + "\n\n" + note };
+        }
+
+        turn = tools.IncludeResults(turn) with { VideoUpdate = request.Videos?.Current };
+
+        var visible = VisibleText(reply.Text);
+        if (visible.Length == 0 && reply.Images.Count == 0)
         {
             BotLogger.ReportFailure(FailureKind.Chat, "ChatGPT не ответил на сообщение {Id} ({Reason})",
                 referenceMessageId, reply.Unauthorized ? "нет авторизации" : "нет результата");
@@ -262,7 +297,14 @@ public static partial class ChatGptSessionHandler
             return null;
         }
 
-        var (replyText, mentioned) = DiscordMentions.Restore(reply.Text, request.Mentionable);
+        if (request.History?.PartialCoverage is { } oldest)
+        {
+            var note = BotMessages.ChatGptPartialHistory(oldest);
+            visible += "\n\n" + note;
+            reply = reply with { Text = reply.Text + "\n\n" + note };
+        }
+
+        var (replyText, mentioned) = DiscordMentions.Restore(visible, request.Mentionable);
 
         var allowedMentions = new AllowedMentions
         {
@@ -301,6 +343,11 @@ public static partial class ChatGptSessionHandler
 
         async Task<IUserMessage> SendAsync(int index)
         {
+            if (reports?.CanDeliver == false)
+            {
+                throw new InvalidOperationException();
+            }
+
             var reference = index == 0 ? BuildReference(referenceMessageId) : null;
             if (index < chunks.Count)
             {
@@ -418,6 +465,25 @@ public static partial class ChatGptSessionHandler
             return null;
         }
     }
+
+    internal static string PreviewChannels(ChannelReports reports)
+    {
+        var channels = reports.Preview();
+        if (channels.Count == 0)
+        {
+            return BotMessages.ChatGptNoChannels();
+        }
+
+        var names = string.Join(", ", channels.Select(channel => $"<#{channel.Id}>"));
+        var result = BotMessages.ChatGptChannelList(names);
+        return channels.Count <= ChannelReports.MaxChannels ? result :
+            result + "\n" + BotMessages.ChatGptReportLimits(ChannelReports.MaxChannels.ToString());
+    }
+
+    internal static string VisibleText(string text) => FileMarkerRegex().Replace(text, "").Trim();
+
+    [GeneratedRegex(@"\[\[file:\d{1,20}:\d{1,2}\]\]")]
+    private static partial Regex FileMarkerRegex();
 
     private static MessageReference BuildReference(ulong referenceMessageId) =>
         new(referenceMessageId, failIfNotExists: false);

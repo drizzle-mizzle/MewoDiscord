@@ -20,6 +20,11 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
 
     internal ChatGptClient.ChatTurn? Inspection { get; private set; }
 
+    internal bool CanOpen => AppConfig.ChatGptSettings.UseVideoTool && CanRegister && Inspection == null;
+
+    internal bool CanIdentify => ToolAvailable && !_musicChecked && AppConfig.MediaSettings.AnalyzeSounds &&
+        AppConfig.MediaSettings.RecognizeMusic;
+
     internal bool ToolAvailable => AppConfig.ChatGptSettings.UseVideoTool && Inspection == null &&
         Current?.Sources.Any(source => source.Duration > 0) == true;
 
@@ -34,6 +39,47 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
         await InspectAsync(index, "", window, files, budget);
         Inspection = ChatGptClient.PrepareUserTurn(_notes[^1], files);
         return Inspection;
+    }
+
+    internal async Task<ChatGptClient.ChatTurn> OpenAsync(ChatMedia media, ChatMediaFile file, ChatInputBudget budget)
+    {
+        if (!CanOpen || !file.Video || budget.Available(true) == 0)
+        {
+            return new("user", "[video unavailable]", []);
+        }
+
+        var files = await resolver.CollectAsync(media, quoted: true, allowVideo: true, alreadyFresh: true);
+        var selected = files.Find(item => item.Id == file.Id);
+        if (selected == null || !Register(media.MessageId, selected, true))
+        {
+            return new("user", "[video unavailable]", []);
+        }
+
+        var index = _new.Count - 1;
+        var sources = index == 0 ? [] : Current!.Sources;
+        Current = new VideoContext([.. sources, _new[index].Source], index);
+        List<ChatGptClient.InputFile> views = [];
+        await InspectAsync(index, "", null, views, budget);
+        var number = media.Files.IndexOf(file) + 1;
+        return ChatGptClient.PrepareUserTurn($"[source: {media.MessageId}:{number}]\n{_notes[^1]}", views);
+    }
+
+    internal async Task<ChatGptClient.ChatTurn> IdentifyAsync(int video, double start, ChatInputBudget budget)
+    {
+        if (!CanIdentify || Current == null || video < 1 || video > Current.Sources.Length || !double.IsFinite(start))
+        {
+            return new("user", "[music lookup unavailable]", []);
+        }
+
+        var duration = Current.Sources[video - 1].Duration;
+        var window = new VideoWindow(start, Math.Min(duration, start + 10));
+        if (!window.ValidFor(duration) || window.End - start < 3)
+        {
+            return new("user", "[choose at least three seconds of audio]", []);
+        }
+
+        await InspectAsync(video - 1, "", window, [], budget, musicOnly: true);
+        return Inspection = new("user", _notes[^1], []);
     }
 
     internal static bool TryParse(string arguments, VideoContext state, out int index, out VideoWindow? window)
@@ -161,7 +207,7 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
     }
 
     internal async Task InspectAsync(int index, string query, VideoWindow? window,
-        List<ChatGptClient.InputFile> files, ChatInputBudget budget)
+        List<ChatGptClient.InputFile> files, ChatInputBudget budget, bool musicOnly = false)
     {
         var state = Current!;
         var source = state.Sources[index];
@@ -170,7 +216,7 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
 
         var label = source.Quoted ? "quoted video" : "video";
         var header = new StringBuilder($"[{label}: {index + 1}, {source.FileName.ReplaceLineEndings(" ")}]");
-        if (item == null || budget.Available(true) == 0)
+        if (item == null || !musicOnly && budget.Available(true) == 0)
         {
             BotLogger.Warning("Чат: видео {MessageId} пропущено ({Reason})", source.MessageId, item == null ? "источник недоступен" : "лимит изображений");
             _notes.Add(header + (item == null ? "\n[skipped: original attachment unavailable]" : "\n[skipped: image limit]"));
@@ -178,7 +224,14 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
         }
 
         var view = await VideoAnalyzer.AnalyzeAsync(source, cache ?? VideoCache.Create(), _downloads, query, window,
-            (path, limit) => DownloadAsync(source, item, path, limit, _new.Count > 0 ? _new[index].Content : null));
+            (path, limit) => DownloadAsync(source, item, path, limit, _new.Count > 0 ? _new[index].Content : null), musicOnly);
+        if (musicOnly)
+        {
+            var match = view.Sample == null ? "" : await MusicNoteAsync(view.Sample);
+            _notes.Add(header + (match.Length == 0 ? "\n[music match unavailable]" : match));
+            return;
+        }
+
         var sources = state.Sources.ToArray();
         sources[index] = view.Source;
         Current = new VideoContext(sources, index);

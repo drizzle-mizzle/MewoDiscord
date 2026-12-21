@@ -90,6 +90,8 @@ public static class AppConfig
 
         public bool UseWebSearch => GetBool(SectionName, nameof(UseWebSearch), false);
 
+        public int ChannelHistoryLimit => Math.Clamp(GetInt(SectionName, nameof(ChannelHistoryLimit), 160), 0, 200);
+
         public bool UseVideoTool => GetBool(SectionName, nameof(UseVideoTool), true);
 
         public string ReasoningEffort => Get(SectionName, nameof(ReasoningEffort), "high");

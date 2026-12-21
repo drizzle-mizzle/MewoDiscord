@@ -36,7 +36,7 @@ internal sealed class ChatInputBudget
     }
 
     // Сначала выделяем место новому ходу, затем истории от новых сообщений к старым.
-    internal static IReadOnlyList<ChatTurn> SelectTurns(IReadOnlyList<ChatTurn> history, ChatTurn current, string? carry)
+    internal static IReadOnlyList<ChatTurn> SelectTurns(IReadOnlyList<ChatTurn> history, ChatTurn current, string? carry, int reserve = 0)
     {
         var budget = new ChatInputBudget();
         var turns = new List<ChatTurn>();
@@ -51,6 +51,14 @@ internal sealed class ChatInputBudget
 
         var sentImages = new HashSet<string>(StringComparer.Ordinal);
         turns.Add(budget.Take(current, sentImages));
+        budget._text -= Math.Min(budget._text, reserve);
+        if (reserve > 0)
+        {
+            // Оставляем место под коллаж и уточняющий кадр за счёт старых вложений.
+            budget._images = Math.Max(0, budget._images - 2);
+            budget._files = Math.Max(0, budget._files - 2 * 1024 * 1024);
+        }
+
         for (var i = history.Count - 1; i >= 0 && budget._text > 0; i--)
         {
             var turn = budget.Take(history[i], sentImages);
