@@ -150,6 +150,7 @@ public static class ConvertMedia
         ulong? previousAnchorId)
     {
         using var typing = message.Channel.EnterTypingState();
+        await using var loading = LoadingReaction.ForRequest(message);
 
         var limit = UploadLimit(message);
 
@@ -198,6 +199,11 @@ public static class ConvertMedia
             {
                 await ReplyAsync(message, BotEmbeds.Warning(error!));
                 return;
+            }
+
+            if (loading != null)
+            {
+                await loading.DisposeAsync();
             }
 
             await HandOffToModelAsync(message, text, fileName!, image, previousAnchorId);
@@ -346,11 +352,12 @@ public static class ConvertMedia
                 message.Id,
                 entry,
                 new ChatGptSessionHandler.TurnRequest(
+                    message.Author.Id,
                     text,
                     [new ChatGptClient.InputFile(fileName, image, MimeOf(fileName))],
                     new ChatGptClient.ChatContext(guild.CurrentUser.DisplayName, author),
                     new Dictionary<string, ulong>(StringComparer.OrdinalIgnoreCase) { [author] = message.Author.Id },
-                    References: ReferenceImages.ForMessage(message)));
+                    References: ReferenceImages.ForMessage(message), EditingImage: true));
         }
         finally
         {

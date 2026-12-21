@@ -12,6 +12,7 @@ internal sealed partial class ChannelHistory
 {
     internal Func<bool>? CheckLocalAccess { get; init; }
     internal string Query => query;
+    internal bool DirectSummary => ChannelReports.IsDirectSummary(query) || repeat != null && ChannelReports.LocalOnly(query);
     internal ulong ChannelId => channelId;
     private HistoryPeriod? ReportPeriod => _period ?? FollowUp?.Period;
     internal string? ReportStart => ReportPeriod is { } period ? clock!.Format(period.Start) : null;
@@ -20,6 +21,15 @@ internal sealed partial class ChannelHistory
     internal ulong RequesterId { get; init; }
 
     internal PendingReport? FollowUp { get; private set; }
+
+    internal void BindQuotedReport(PendingReport original)
+    {
+        if (_period == null && RequesterId == original.Requester && ChannelReports.LocalOnly(original.Question) &&
+            ChannelReports.LocalOnly(query) && CheckLocalAccess?.Invoke() != false)
+        {
+            FollowUp = original;
+        }
+    }
 
     internal PendingReport? PendingSummary => RequesterId != 0 && Reports?.Explicit != true &&
         _period is { } period && ChannelReports.WantsSummary(query)
@@ -166,9 +176,12 @@ internal sealed partial class ChannelHistory
             {
                 batch = await page(before, count).WaitAsync(token);
             }
-            catch (Exception ex) when (result.Count > 0 && !token.IsCancellationRequested)
+            catch (Exception ex) when (result.Count > 0 && !token.IsCancellationRequested &&
+                ex is not (UnauthorizedAccessException or Discord.Net.HttpException { HttpCode: System.Net.HttpStatusCode.Forbidden }))
             {
-                BotLogger.Warning("Чат: сводка прервана при чтении страницы ({ErrorType})", ex.GetType().Name);
+                BotLogger.Warning("Чат: сводка прервана при чтении страницы ({ErrorType}), запрос {MessageId}, прочитано {Read}",
+                    ex.GetType().Name, _current, result.Count);
+                result.ReadInterrupted = true;
                 result.Partial = true;
                 yield break;
             }

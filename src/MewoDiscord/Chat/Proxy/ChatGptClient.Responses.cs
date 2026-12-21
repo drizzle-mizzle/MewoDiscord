@@ -23,7 +23,8 @@ public static partial class ChatGptClient
             systemPrompt, reasoningEffort);
 
     private static string SerializeResponsesRequest(
-        string model, int maxTokens, IReadOnlyList<ChatTurn> turns, string? systemPrompt, string? reasoningEffort)
+        string model, int maxTokens, IReadOnlyList<ChatTurn> turns, string? systemPrompt, string? reasoningEffort,
+        bool stream = false)
     {
         var input = turns.Select(ToResponsesInputMessage).ToList();
 
@@ -41,7 +42,7 @@ public static partial class ChatGptClient
                 new ResponsesTool { Type = "image_generation" }
             ],
             ToolChoice = "auto",
-            Stream = false,
+            Stream = stream,
             Store = false
         };
 

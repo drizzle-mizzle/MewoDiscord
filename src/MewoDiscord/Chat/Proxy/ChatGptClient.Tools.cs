@@ -15,10 +15,42 @@ public static partial class ChatGptClient
     internal static async Task<ProxyResponse> PostWithInspectionAsync(
         string path, string json, ChatTools? tools, Func<string, Task<ProxyResponse>>? send = null)
     {
-        var transport = send;
-        send = body => tools?.CanSend == false ? Task.FromResult(new ProxyResponse(null))
-            : transport?.Invoke(body) ?? PostJsonAsync(path, body, cancellationToken: tools?.Job.Token ?? default);
         var responses = path == ResponsesPath;
+        var transport = send;
+        var imageStarted = responses && tools?.Job.Started == false ? tools.ImageStarted : null;
+        var buffered = false;
+        send = async body =>
+        {
+            if (tools?.CanSend == false)
+            {
+                return new ProxyResponse(null);
+            }
+
+            Task<ProxyResponse> PostAsync(string content) => transport?.Invoke(content) ??
+                PostJsonAsync(path, content, imageStarted: imageStarted == null ? null : tools!.BeginImage,
+                    cancellationToken: tools?.Job.Token ?? default);
+
+            if (imageStarted == null)
+            {
+                return await PostAsync(body);
+            }
+
+            if (!buffered)
+            {
+                var result = await PostAsync(body);
+                if (!result.Unsupported || tools?.CanSend == false)
+                {
+                    return result;
+                }
+
+                buffered = true;
+            }
+
+            var fallback = JsonNode.Parse(body)!.AsObject();
+            fallback["stream"] = false;
+            return await PostAsync(fallback.ToJsonString());
+        };
+
         if (tools == null || !tools.Available().Any())
         {
             return await send(json);
@@ -44,7 +76,7 @@ public static partial class ChatGptClient
                 return await send(request.ToJsonString());
             }
 
-            if (response.Body == null)
+            if (response.Body == null || tools.Job.Token.IsCancellationRequested)
             {
                 return response;
             }

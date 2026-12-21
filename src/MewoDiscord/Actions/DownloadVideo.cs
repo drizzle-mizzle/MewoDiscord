@@ -57,6 +57,7 @@ public static partial class DownloadVideo
         var clock = Stopwatch.StartNew();
 
         using var typing = message.Channel.EnterTypingState();
+        await using var loading = LoadingReaction.ForRequest(message);
 
         var (meta, failure) = await YtDlpRunner.ProbeAsync(videoId);
 
@@ -132,9 +133,14 @@ public static partial class DownloadVideo
             return;
         }
 
+        if (loading != null)
+        {
+            await loading.DisposeAsync();
+        }
+
         var progress = await MediaReply.SendEmbedAsync(
             message,
-            BotEmbeds.Info(BotMessages.YoutubeDownloading(Quality(choice.Height))));
+            BotEmbeds.Loading(BotMessages.YoutubeDownloading(Quality(choice.Height))));
 
         try
         {
@@ -225,7 +231,7 @@ public static partial class DownloadVideo
 
         if (new FileInfo(workingPath).Length > Target(uploadLimit))
         {
-            await MediaReply.EditEmbedAsync(progress, BotEmbeds.Info(BotMessages.YoutubeCompressing()));
+            await MediaReply.EditEmbedAsync(progress, BotEmbeds.Loading(BotMessages.YoutubeCompressing()));
         }
 
         var (result, shrunk, error) = await ShrinkAsync(workspace, workingPath, info, uploadLimit, outputSeconds, clock, displayName);

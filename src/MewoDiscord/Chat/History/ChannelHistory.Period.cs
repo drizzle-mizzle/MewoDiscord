@@ -10,7 +10,7 @@ internal sealed partial class ChannelHistory
     private const int MinExcerptBytes = 80;
     private const int HeaderBytes = 512;
 
-    private readonly HistoryPeriod? _period = clock?.Parse(query);
+    private readonly HistoryPeriod? _period = repeat?.Period ?? clock?.Parse(query);
     private bool _periodRead;
 
     internal bool CanReadPeriod => !_periodRead && _period != null && _remaining > 0;

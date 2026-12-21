@@ -243,6 +243,12 @@ public static class BotMessages
 
     public static string ReportCancel() => Format(nameof(ReportCancel));
 
+    public static string ChatGeneratingImage() => Format(nameof(ChatGeneratingImage));
+
+    public static string ChatEditingImage() => Format(nameof(ChatEditingImage));
+
+    public static string ChatPreparingReply() => Format(nameof(ChatPreparingReply));
+
     public static string ReportCancelUnavailable() => Format(nameof(ReportCancelUnavailable));
 
     public static string ReportCancelled() => Format(nameof(ReportCancelled));
@@ -270,6 +276,8 @@ public static class BotMessages
     public static string ReportComplete() => Format(nameof(ReportComplete));
 
     public static string ReportPartial(string oldest) => Format(nameof(ReportPartial), ("{oldest}", oldest));
+
+    public static string ReportReadInterrupted() => Format(nameof(ReportReadInterrupted));
 
     public static string ChatGptReportLimits(string count) =>
         Format(nameof(ChatGptReportLimits), ("{count}", count));

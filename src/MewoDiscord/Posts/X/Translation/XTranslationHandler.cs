@@ -152,7 +152,7 @@ public static class XTranslationHandler
             // Если запись вытеснят во время перевода, реакция бота останется доступной для повтора.
             await RemoveUserReactionQuietlyAsync(message, emote, userId);
             var loading = kind != XTranslationKind.Toggle || (!entry.IsTranslated && !entry.HasTranslation)
-                ? await XTranslationLoadingIndicator.StartAsync(message)
+                ? new LoadingReaction(message, message.Author.Id, TimeSpan.Zero)
                 : null;
             XTranslationResult result;
 
@@ -170,7 +170,7 @@ public static class XTranslationHandler
             {
                 if (loading != null)
                 {
-                    await loading.StopAsync();
+                    await loading.DisposeAsync();
                 }
             }
 

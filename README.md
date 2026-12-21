@@ -83,6 +83,14 @@ optionally, `InstantModel` to models available through your proxy.
 - Add a YouTube link to `@бот скачай с 1:00 до 1:30`. Some streams require a full download.
 - Try `@бот добавь @другу шляпу` to edit a profile picture.
 
+Image generation and creative edits show a status with an **Отменить** button.
+If the proxy doesn't signal when drawing starts, Mewo shows a general status
+after 15 seconds. Only the requester can cancel. Cancellation stops Mewo from
+waiting for and posting the result. The provider may still finish the request.
+
+During file preparation, conversion and YouTube lookup, a temporary loading
+reaction appears after two seconds. Mewo removes only its own reaction.
+
 ### Combining images
 
 In an active chat, try `Найди фото музыканта в интернете и замени его персонажем с моей аватарки`.
@@ -168,11 +176,19 @@ check the original message when exact wording matters.
 
 ### Period reports
 
-Mewo reads backward in pages of up to 100 messages. Short conversations go directly
+Mewo reads backward in pages of up to 100 messages. When Discord rate-limits a read,
+the bot waits and retries the same page. Short conversations go directly
 to the main model. For longer conversations, the instant model summarizes batches
 of up to 48 KiB or 500 messages, then combines the results as needed. Each batch
 includes your question. Reports use text and attachment metadata only. Mewo keeps
 the final reply in the session and discards the pages and intermediate summaries.
+Recaps run from oldest to newest, with monthly headings or shorter sections for
+brief periods. The footer shows local dates, counts and coverage.
+
+In an active session, reply to your own earlier @Mewo recap request with
+“давай ещё раз” to rerun it without another mention. Mewo checks permissions
+again and resolves relative dates from the original message time. This also
+works after a restart or a session reset. Mention Mewo again to change the dates.
 
 `ReportMessageLimit` sets the total message budget across all selected channels
 (default and maximum 20,000). Reports also stop at 100 input batches or 10 minutes.
@@ -270,6 +286,10 @@ dotnet test src/MewoDiscord.Tests -c Release --no-build --settings src/MewoDisco
 
 An unfiltered test run contacts external services. [Feature finalization](.agents/skills/feature-finalize/SKILL.md)
 formats the solution, runs offline checks and builds the Docker image. See the [architecture notes](docs/architecture.md).
+
+Codex uses [mewo-host](.agents/skills/mewo-host/SKILL.md) for SSH status and message diagnostics
+and [mewo-deploy](.agents/skills/mewo-deploy/SKILL.md) for requested deployments. Both use
+PowerShell 7, Posh-SSH, a trusted host key and the operator's untracked `deploy.ps1`.
 
 **DevBot** is a read-only Discord REST client. Copy [the example](src/MewoDiscord.DevBot/devbot.example.ini)
 to `src/MewoDiscord.DevBot/devbot.ini` and set the bot token.

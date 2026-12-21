@@ -124,11 +124,13 @@ internal sealed class ReportJob(int? messageLimit = null) : IDisposable
 
 internal sealed class ReportResult
 {
+    internal SortedSet<string> Months { get; } = new(StringComparer.Ordinal);
     internal Dictionary<ulong, (string Name, int Count)> Authors { get; } = [];
     internal int Count { get; private set; }
     internal int Files { get; private set; }
     internal string? Oldest { get; private set; }
     internal bool Partial { get; set; }
+    internal bool ReadInterrupted { get; set; }
     internal bool Shortened { get; private set; }
     internal string Text { get; set; } = "";
 
@@ -141,6 +143,7 @@ internal sealed class ReportResult
         var current = Authors.GetValueOrDefault(id);
         Authors[id] = (current.Name ?? message.Author ?? $"user {id}", current.Count + 1);
         Oldest = clock.Format(Discord.SnowflakeUtils.FromSnowflake(message.Id));
+        Months.Add(Oldest[..7]);
     }
 
     internal void Merge(ReportResult source)
@@ -148,6 +151,8 @@ internal sealed class ReportResult
         Count += source.Count;
         Files += source.Files;
         Partial |= source.Partial;
+        ReadInterrupted |= source.ReadInterrupted;
+        Months.UnionWith(source.Months);
         foreach (var (id, author) in source.Authors)
         {
             Authors[id] = (author.Name, Authors.GetValueOrDefault(id).Count + author.Count);

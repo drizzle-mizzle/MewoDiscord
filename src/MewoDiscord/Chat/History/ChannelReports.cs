@@ -28,7 +28,12 @@ internal sealed partial class ChannelReports(
 
     internal bool Explicit { get; } = PreviewRegex().IsMatch(query) || MentionRegex().IsMatch(query) || GroupRegex().IsMatch(query);
 
-    internal bool PreviewOnly { get; } = PreviewRegex().IsMatch(query);
+    internal bool PreviewOnly { get; } = IsPreview(query);
+
+    internal static bool IsPreview(string text) => PreviewRegex().IsMatch(text);
+
+    internal static bool LocalOnly(string text) =>
+        !text.Contains('#') && !GroupRegex().IsMatch(text) && (!Requested(text) || LocalSummaryRegex().IsMatch(text));
 
     internal static bool IsDirectSummary(string text) =>
         SummaryCommandRegex().IsMatch(text) && !PreviewRegex().IsMatch(text) &&
@@ -221,9 +226,11 @@ internal sealed partial class ChannelReports(
         var exposed = _exposed.ToArray();
         run.CheckAccess = () => exposed.All(SnapshotAccess());
         var totals = totalsBytes > 0 ? run.Total.Statistics(totalsBytes) : "";
+        var sections = !statistics && run.Total.Months.Count is >= 2 and <= 12
+            ? $"[months with messages: {string.Join(", ", run.Total.Months)}]\n" : "";
         return $"[channel reports: {rows.Count}; incomplete: {Incomplete}; skipped or unavailable: {Skipped}; " +
             $"total messages: {run.Total.Count}; unique authors: {run.Total.Authors.Count}; files: {run.Total.Files}]\n" +
-            totals + string.Join('\n', rows);
+            sections + totals + string.Join('\n', rows);
     }
 
     private async Task<ReportResult?> RunWorkerAsync(ulong id, ReportJob job, int bytes, bool statistics, bool direct)

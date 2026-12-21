@@ -36,6 +36,8 @@ public static class BotEmbeds
 
     public static Embed Info(string text) => Build(InfoColor, text);
 
+    public static Embed Loading(string text) => Info($"{BotEmotes.LoadingIndicator} {text}");
+
     /// <summary>
     /// Собирает embed заданного цвета. Заголовка нет: тексты самодостаточны и начинаются
     /// с эмодзи, а об исходе говорит цвет полосы.

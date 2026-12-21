@@ -51,6 +51,10 @@ dotnet test src/MewoDiscord.Tests -c Release --no-build --settings src/MewoDisco
 
 ## Локальные данные и публикация
 
+- Для SSH используй проектные навыки [mewo-host](.agents/skills/mewo-host/SKILL.md)
+  для статуса и диагностики по ID сообщения и [mewo-deploy](.agents/skills/mewo-deploy/SKILL.md)
+  для обновления VPS. Общий клиент читает настройки из локального `deploy.ps1`.
+  Новые проверки добавляй в клиент с фильтрацией вывода на сервере.
 - Пользуйся примерами конфигурации. Не выводи и не добавляй в Git реальные токены, cookies,
   `config.ini`, `devbot.ini`, `cliproxy/config.yaml`, `cliproxy/management.env` и `deploy.ps1`.
   Логи и `state/` могут содержать переписку и изображения.

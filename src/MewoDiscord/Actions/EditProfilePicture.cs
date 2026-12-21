@@ -87,12 +87,13 @@ public static class EditProfilePicture
             DiscordMentions.Allow(names, DiscordMentions.DisplayNameOf(message.Author), message.Author.Id);
             DiscordMentions.Allow(names, DiscordMentions.DisplayNameOf(target), target.Id);
             var request = new ChatGptSessionHandler.TurnRequest(
+                message.Author.Id,
                 formalized,
                 [new ChatGptClient.InputFile(AvatarFileName, avatar, "image/png")],
                 new ChatGptClient.ChatContext(
                     guild.CurrentUser.DisplayName,
                     DiscordMentions.DisplayNameOf(message.Author)),
-                names, References: ReferenceImages.ForMessage(message));
+                names, References: ReferenceImages.ForMessage(message), EditingImage: true);
 
             await ChatGptSessionHandler.RunTurnAsync(message.Channel, card.Id, entry, request);
         }

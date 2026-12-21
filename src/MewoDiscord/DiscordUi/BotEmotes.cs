@@ -34,10 +34,11 @@ public static class BotEmotes
 
     public static Emote? Youtube { get; private set; }
 
-    /// <summary>
-    /// Зацикленный индикатор перевода. null — используется обычный Unicode ⏳.
-    /// </summary>
     public static Emote? Loading { get; private set; }
+
+    public static IEmote LoadingIndicator => LoadingOrDefault(Loading);
+
+    internal static IEmote LoadingOrDefault(Emote? emote) => (IEmote?)emote ?? new Emoji("⏳");
 
     /// <summary>
     /// Тот же логотип картинкой — для иконки футера embed'а, куда разметка эмодзи не годится:

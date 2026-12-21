@@ -13,6 +13,72 @@ public class StreamingReportTests
     private const string Query = "Сделай сводку за месяц. Какие аниме рекомендовали?";
     private static readonly DateTimeOffset _now = new(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData("давай ещё раз", false)]
+    [InlineData("<@123>, попробуй снова!", true)]
+    [InlineData("Повтори, пожалуйста", false)]
+    public async Task ПовторПоСтаройЦитатеЗановоЧитаетИсходныйЧасДоСессии(string reply, bool mentioned)
+    {
+        const string query = "<@123> суммаризируй чат в этом канале за последний час";
+        var sent = _now.AddDays(-70);
+        var retry = ReportRetry.FromQuote(42, 2, 123, mentioned, ReportRetry.IsRepeat(reply, 123), 42, 2, query, sent);
+        Assert.NotNull(retry);
+        Assert.True(retry.Repeat);
+        Assert.Equal(new HistoryPeriod(sent.AddHours(-1), sent), retry.Original.Period);
+        var history = Source(61, query: query, requester: 42, repeat: retry.Original, time: sent);
+        using var job = new ReportJob();
+        var tools = new ChatTools(null, history, job: job);
+        var prepared = await tools.PrepareAsync([new("user", reply, [])]);
+        var text = Assert.Single(prepared!).Text;
+        Assert.Contains("row-1", text);
+        Assert.Contains("row-60", text);
+        Assert.DoesNotContain("row-61", text);
+        Assert.Equal(60, job.Read);
+        Assert.Empty(tools.Available());
+    }
+
+    [Theory]
+    [InlineData(43, 2, "<@123> сделай сводку за месяц")]
+    [InlineData(42, 3, "<@123> сделай сводку за месяц")]
+    [InlineData(42, 2, "<@456> сделай сводку за месяц")]
+    [InlineData(42, 2, "сделай сводку за месяц")]
+    [InlineData(42, 2, "<@123> какие каналы попадут в сводку за месяц?")]
+    [InlineData(42, 2, "<@123> сделай сводку")]
+    [InlineData(42, 2, "<@123> нарисуй закат за час")]
+    public void БезУпоминанияПовторяетТолькоСвойЗапросБотуИзТогоЖеКанала(ulong author, ulong channel, string query)
+    {
+        Assert.Null(ReportRetry.FromQuote(42, 2, 123, false, true, author, channel, query, _now));
+    }
+
+    [Theory]
+    [InlineData("<@123> переделай это подробнее", true)]
+    [InlineData("<@123> давай ещё раз за октябрь", false)]
+    [InlineData("<@123> сделай для <#678>", false)]
+    public async Task СвободнаяФормулировкаТолькоПредлагаетЛокальнуюСводкуЕслиНетНовыхГраниц(string reply, bool offered)
+    {
+        const string query = "<@123> суммаризируй чат в этом канале за сентябрь-декабрь";
+        Assert.False(ReportRetry.IsRepeat(reply, 123));
+        Assert.False(ReportRetry.IsRepeat("не повторяй", 123));
+        Assert.Null(ReportRetry.FromQuote(42, 2, 123, false, false, 42, 2, query, _now));
+        var retry = ReportRetry.FromQuote(42, 2, 123, true, false, 42, 2, query, _now.AddDays(-1));
+        var history = Source(0, requester: 42, query: reply);
+        history.BindQuotedReport(retry!.Original);
+        Assert.Equal(offered, history.FollowUp != null);
+        using var job = new ReportJob();
+        var tools = new ChatTools(null, history, job: job);
+        await tools.PrepareAsync([new("user", reply, [])]);
+        Assert.False(job.Started);
+        if (offered)
+        {
+            Assert.Contains("summarize_period", tools.Available());
+            Assert.DoesNotContain("read_period", tools.Available());
+        }
+        else if (reply.Contains("октябрь"))
+        {
+            Assert.StartsWith("2026-10-01", history.ReportStart);
+        }
+    }
+
     [Fact]
     public async Task ПрямаяСводкаСентябрьДекабрьЧитаетТолькоЛокальнуюИсториюОдинРазДоЗапросаМодели()
     {
@@ -31,6 +97,7 @@ public class StreamingReportTests
         Assert.Contains("row-4", text);
         Assert.DoesNotContain("row-5", text);
         Assert.Equal(4, job.Read);
+        Assert.Contains("[months with messages: 2026-09, 2026-10, 2026-11, 2026-12]", text);
         Assert.Equal(text, Assert.Single(tools.WithResults([turn])).Text);
         Assert.Equal(1, pages);
         Assert.Empty(tools.Available());
@@ -270,6 +337,7 @@ public class StreamingReportTests
         var text = await ChannelReports.Local(history).SummarizeAsync([], 64000, job);
         Assert.Equal(100, job.Total.Count);
         Assert.True(job.Total.Partial);
+        Assert.True(job.Total.ReadInterrupted);
         Assert.Contains("partial, oldest read:", text);
         Assert.DoesNotContain("row-101", text);
     }
@@ -358,13 +426,13 @@ public class StreamingReportTests
     {
         using var job = new ReportJob();
         job.Start();
-        ReportProgress.Register(77, 42, job);
-        Assert.False(ReportProgress.TryCancel(77, 43));
-        Assert.False(ReportProgress.TryCancel(78, 42));
+        ChatProgress.Register(77, 42, job);
+        Assert.False(ChatProgress.TryCancel(77, 43));
+        Assert.False(ChatProgress.TryCancel(78, 42));
         Assert.False(job.Token.IsCancellationRequested);
-        Assert.True(ReportProgress.TryCancel(77, 42));
+        Assert.True(ChatProgress.TryCancel(77, 42));
         Assert.True(job.Token.IsCancellationRequested);
-        Assert.False(ReportProgress.TryCancel(77, 42));
+        Assert.False(ChatProgress.TryCancel(77, 42));
     }
 
     [Fact]
@@ -423,7 +491,7 @@ public class StreamingReportTests
 
     private static ChannelHistory Source(int total, ulong channelId = 2, Action? onPage = null, string query = Query,
         ChannelReports? reports = null, int padding = 0, Func<int, ChannelMessage, ChannelMessage>? transform = null,
-        ulong requester = 0, DateTimeOffset? time = null)
+        ulong requester = 0, DateTimeOffset? time = null, PendingReport? repeat = null)
     {
         var prefix = new string('a', padding);
         var offset = 0;
@@ -454,7 +522,7 @@ public class StreamingReportTests
         }
 
         return new ChannelHistory(1, channelId, start, end, 160, Page, _ => throw new InvalidOperationException(),
-            clock: new(time ?? _now, TimeZoneInfo.Utc), query: query)
+            clock: new(repeat == null ? time ?? _now : _now, TimeZoneInfo.Utc), query: query, repeat: repeat)
         { Reports = reports, RequesterId = requester };
     }
 }

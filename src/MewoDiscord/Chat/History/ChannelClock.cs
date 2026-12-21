@@ -40,7 +40,7 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
         return LocalRange(start, end.AddDays(1));
     }
 
-    // Интервал задаёт только текст нового запроса. Инструмент не может расширить его.
+    // Интервал задаёт автор запроса. Инструмент не может расширить его.
     internal HistoryPeriod? Parse(string request)
     {
         var text = request.ToLowerInvariant().Replace('ё', 'е');

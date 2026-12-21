@@ -21,6 +21,14 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     private int _remaining = ExtraBytes;
 
     internal ReportJob Job { get; } = job ?? new ReportJob();
+    internal Action? ImageStarted { get; init; }
+    internal bool ImageRequested { get; private set; }
+
+    internal void BeginImage()
+    {
+        ImageRequested = true;
+        ImageStarted?.Invoke();
+    }
 
     internal int Active => (videos?.Current?.Active ?? 0) + 1;
 
@@ -38,7 +46,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     {
         history?.Hint,
         history?.ImageSearchHint,
-        history?.FollowUp == null ? null : $"[pending local summary: {history.ReportStart} to {history.ReportEnd}, end exclusive. Use summarize_period only if the requester confirms the previous summary.]",
+        history?.FollowUp == null ? null : $"[pending local summary: {history.ReportStart} to {history.ReportEnd}, end exclusive. Use summarize_period only if the requester confirms or asks to redo the previous summary.]",
         history?.PeriodHint is { } period ? $"{period}\n[message links: {history.LinkPrefix}CHANNEL_ID/MESSAGE_ID]" : null,
         MemoryHint()
     }.Where(part => !string.IsNullOrEmpty(part)));
@@ -70,7 +78,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             return WithResults(turns);
         }
 
-        if (history?.CanReadPeriod != true || !ChannelReports.IsDirectSummary(history.Query))
+        if (history?.CanReadPeriod != true || !history.DirectSummary)
         {
             return turns;
         }
@@ -94,7 +102,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
     internal IEnumerable<string> Available()
     {
-        if (Job.Started || _calls >= MaxCalls || _remaining < 2048 || _elapsed.Elapsed >= TimeSpan.FromMinutes(2))
+        if (Job.Token.IsCancellationRequested || Job.Started || _calls >= MaxCalls || _remaining < 2048 || _elapsed.Elapsed >= TimeSpan.FromMinutes(2))
         {
             yield break;
         }

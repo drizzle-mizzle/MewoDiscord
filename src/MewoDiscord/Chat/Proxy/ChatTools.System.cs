@@ -42,8 +42,8 @@ internal sealed partial class ChatTools
         Directory?.CanDeliver != false &&
         (_dependencies.Count == 0 || Directory != null && _dependencies.All(Directory.SnapshotAccess()));
 
-    internal bool CanSend => CanDeliver && (!Job.Started ||
-        !Job.Token.IsCancellationRequested && Job.Channels > 0 && Job.CanDeliver);
+    internal bool CanSend => !Job.Token.IsCancellationRequested && CanDeliver &&
+        (!Job.Started || Job.Channels > 0 && Job.CanDeliver);
 
     internal bool Visible(ulong[] channels) =>
         channels.Length == 0 || Directory != null && channels.All(Directory.SnapshotAccess());

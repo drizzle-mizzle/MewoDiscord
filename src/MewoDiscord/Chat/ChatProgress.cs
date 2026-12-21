@@ -2,12 +2,13 @@ using Discord;
 using Discord.Interactions;
 using Discord.Rest;
 using Discord.WebSocket;
+using MewoDiscord.Chat.History;
 using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
 
-namespace MewoDiscord.Chat.History;
+namespace MewoDiscord.Chat;
 
-public class ReportCancelButton : InteractionModuleBase<SocketInteractionContext>
+public class ChatCancelButton : InteractionModuleBase<SocketInteractionContext>
 {
     internal const string ButtonId = "mewo-report-cancel";
 
@@ -15,7 +16,7 @@ public class ReportCancelButton : InteractionModuleBase<SocketInteractionContext
     public async Task CancelAsync()
     {
         if (Context.Interaction is SocketMessageComponent component &&
-            ReportProgress.TryCancel(component.Message.Id, Context.User.Id))
+            ChatProgress.TryCancel(component.Message.Id, Context.User.Id))
         {
             await DeferAsync();
             return;
@@ -25,18 +26,26 @@ public class ReportCancelButton : InteractionModuleBase<SocketInteractionContext
     }
 }
 
-internal sealed class ReportProgress : IAsyncDisposable
+internal sealed class ChatProgress : IAsyncDisposable
 {
     private static readonly Dictionary<ulong, (ulong Owner, ReportJob Job)> _active = [];
     private readonly CancellationTokenSource _stop = new();
-    private Task _worker = Task.CompletedTask;
+    private readonly Task _worker;
+    private readonly SemaphoreSlim _changed = new(0);
+    private int _image;
     private RestUserMessage? _message;
 
-    internal ReportProgress(ISocketMessageChannel channel, ulong request, ChannelHistory? history, ReportJob job)
+    internal ChatProgress(ISocketMessageChannel channel, ulong request, ulong user, ChannelClock? clock, ReportJob job, bool editing)
     {
-        if (history?.Clock is { } clock && history.RequesterId != 0)
+        job.OnStart = () => _changed.Release();
+        _worker = UpdateAsync(channel, request, user, clock, job, editing);
+    }
+
+    internal void ImageStarted()
+    {
+        if (Interlocked.Exchange(ref _image, 1) == 0)
         {
-            job.OnStart = () => _worker = UpdateAsync(channel, request, history.RequesterId, clock, job);
+            _changed.Release();
         }
     }
 
@@ -63,15 +72,22 @@ internal sealed class ReportProgress : IAsyncDisposable
         }
     }
 
-    private async Task UpdateAsync(ISocketMessageChannel channel, ulong request, ulong user, ChannelClock clock, ReportJob job)
+    private async Task UpdateAsync(ISocketMessageChannel channel, ulong request, ulong user,
+        ChannelClock? clock, ReportJob job, bool editing)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, job.Token);
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(4), linked.Token);
+            if (!editing)
+            {
+                await _changed.WaitAsync(TimeSpan.FromSeconds(14), linked.Token);
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(job.Started ? 4 : 1), linked.Token);
             var button = new ComponentBuilder()
-                .WithButton(BotMessages.ReportCancel(), ReportCancelButton.ButtonId, ButtonStyle.Secondary).Build();
+                .WithButton(BotMessages.ReportCancel(), ChatCancelButton.ButtonId, ButtonStyle.Secondary).Build();
             var options = new RequestOptions { Timeout = 5000, RetryMode = RetryMode.AlwaysFail };
+            string? last = null;
             while (!linked.IsCancellationRequested)
             {
                 if (!job.CanDeliver)
@@ -79,19 +95,24 @@ internal sealed class ReportProgress : IAsyncDisposable
                     break;
                 }
 
-                var embed = BotEmbeds.Info(BotMessages.ReportProgress(job.Read, job.Done, job.ProgressDate(clock)));
+                var text = job.Started && clock != null ? BotMessages.ReportProgress(job.Read, job.Done, job.ProgressDate(clock))
+                    : editing ? BotMessages.ChatEditingImage()
+                    : Volatile.Read(ref _image) != 0 ? BotMessages.ChatGeneratingImage()
+                    : BotMessages.ChatPreparingReply();
+                var embed = BotEmbeds.Loading(text);
                 if (_message == null)
                 {
                     _message = await channel.SendMessageAsync(embed: embed, components: button, options: options,
                         allowedMentions: AllowedMentions.None, messageReference: new MessageReference(request, failIfNotExists: false));
                     Register(_message.Id, user, job);
                 }
-                else
+                else if (text != last)
                 {
                     await _message.ModifyAsync(change => change.Embed = embed, options);
                 }
 
-                await Task.Delay(TimeSpan.FromSeconds(12), linked.Token);
+                last = text;
+                await _changed.WaitAsync(job.Started ? TimeSpan.FromSeconds(12) : Timeout.InfiniteTimeSpan, linked.Token);
             }
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
@@ -99,7 +120,7 @@ internal sealed class ReportProgress : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Чат: не удалось обновить ход сводки ({ErrorType})", ex.GetType().Name);
+            BotLogger.Warning("Чат: не удалось обновить статус запроса ({ErrorType})", ex.GetType().Name);
         }
     }
 
@@ -138,7 +159,7 @@ internal sealed class ReportProgress : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Чат: не удалось заменить индикатор сводки ({ErrorType})", ex.GetType().Name);
+            BotLogger.Warning("Чат: не удалось заменить статус запроса ({ErrorType})", ex.GetType().Name);
             return null;
         }
     }
@@ -147,6 +168,7 @@ internal sealed class ReportProgress : IAsyncDisposable
     {
         await StopAsync();
         _stop.Dispose();
+        _changed.Dispose();
         if (_message != null)
         {
             try
@@ -155,7 +177,7 @@ internal sealed class ReportProgress : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                BotLogger.Warning("Чат: не удалось убрать индикатор сводки ({ErrorType})", ex.GetType().Name);
+                BotLogger.Warning("Чат: не удалось убрать статус запроса ({ErrorType})", ex.GetType().Name);
             }
         }
     }
