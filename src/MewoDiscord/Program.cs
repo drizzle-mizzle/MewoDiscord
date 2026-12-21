@@ -1,0 +1,283 @@
+using Discord;
+using Discord.Interactions;
+using Discord.WebSocket;
+
+using Serilog;
+using Serilog.Events;
+
+using System.Runtime.InteropServices;
+
+using MewoDiscord.Actions;
+using MewoDiscord.Chat;
+using MewoDiscord.DiscordUi;
+using MewoDiscord.Infrastructure;
+using MewoDiscord.Legacy.OpenRouter;
+using MewoDiscord.Media;
+using MewoDiscord.Posts.X.Translation;
+using MewoDiscord.Voice;
+
+namespace MewoDiscord;
+
+internal class Program
+{
+    private static DiscordSocketClient? _client;
+    private static InteractionService? _interactions;
+    private static readonly ReadySteps _ready = new();
+
+    private static readonly Type[] _aiCommandModules = [typeof(SetCommands), typeof(ToggleCommands)];
+
+    private static readonly Type[] _chatGptCommandModules = [typeof(ChatGptAuthCommands), typeof(ChatGptSessionCommands)];
+
+    private static async Task Main()
+    {
+        Log.Logger = new LoggerConfiguration()
+            .WriteTo.Console()
+            .WriteTo.File("logs/bot-.log", rollingInterval: RollingInterval.Day)
+            .CreateLogger();
+
+        Log.Information("Запуск бота...");
+
+        if (string.IsNullOrEmpty(AppConfig.BotToken))
+        {
+            Log.Error("Токен бота не найден в config.ini! Установите BotToken в файле конфигурации.");
+            return;
+        }
+
+        var config = new DiscordSocketConfig
+        {
+            GatewayIntents = GatewayIntents.AllUnprivileged | GatewayIntents.MessageContent,
+            MessageCacheSize = 100
+        };
+
+        _client = new DiscordSocketClient(config);
+        _interactions = new InteractionService(_client.Rest);
+        BotLogger.SetClient(_client);
+        XTranslationHandler.Initialize(_client);
+
+        ChannelNameStore.Load();
+
+        if (AppConfig.UseChatGpt)
+        {
+            ChatGptSessionStore.Load();
+            CustomAiActionStore.Load();
+            MediaSessionStore.Load();
+
+            var ytDlpVersion = await YtDlpRunner.VersionAsync();
+
+            if (ytDlpVersion != null)
+            {
+                Log.Information("yt-dlp версии {Version}", ytDlpVersion);
+            }
+            else
+            {
+                Log.Warning("yt-dlp не найден — скачивание видео с YouTube работать не будет");
+            }
+        }
+
+        await _interactions.AddModulesAsync(typeof(Program).Assembly, services: null);
+
+        foreach (var module in _aiCommandModules)
+        {
+            await _interactions.RemoveModuleAsync(module);
+        }
+
+        if (!AppConfig.UseChatGpt)
+        {
+            BotLogger.Information("ChatGPT отключён (UseChatGpt: false): команды /chatgpt не активны");
+
+            foreach (var module in _chatGptCommandModules)
+            {
+                await _interactions.RemoveModuleAsync(module);
+            }
+        }
+
+        GeneralChatRelay.Subscribe();
+
+        _client.Log += OnLog;
+        _interactions.Log += OnLog;
+        _client.Ready += () => Dispatch(OnReadyAsync);
+        _client.InteractionCreated += interaction => Dispatch(() => OnInteractionCreatedAsync(interaction));
+        _client.MessageReceived += message => Dispatch(() => MessageHandler.HandleMessageAsync(message));
+        _client.ReactionAdded += (_, _, reaction) => Dispatch(() => XTranslationHandler.HandleReactionAdded(reaction));
+        _client.UserVoiceStateUpdated += (user, before, after) =>
+            Dispatch(() => VoiceStatusHandler.HandleVoiceStateUpdatedAsync(user, before, after));
+
+        await _client.LoginAsync(TokenType.Bot, AppConfig.BotToken);
+        await _client.StartAsync();
+
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        };
+
+        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+        {
+            context.Cancel = true;
+            cts.Cancel();
+        });
+
+        try
+        {
+            await Task.Delay(Timeout.Infinite, cts.Token);
+        }
+        catch (TaskCanceledException)
+        {
+        }
+
+        BotLogger.Information("Завершение работы бота...");
+
+        try
+        {
+            await BackgroundTasks.StopAsync(TimeSpan.FromSeconds(5));
+            await _client.StopAsync();
+        }
+        finally
+        {
+            await Log.CloseAndFlushAsync();
+        }
+    }
+
+    internal static async Task<(int RemovedGlobal, int PreviousGuild, int Registered)> ReinstallCommandsAsync(SocketGuild? guild)
+    {
+        var removedGlobal = await DeleteStaleGlobalCommandsAsync();
+
+        if (guild == null)
+        {
+            return (removedGlobal, 0, 0);
+        }
+
+        var previousGuild = (await guild.GetApplicationCommandsAsync()).Count;
+
+        var registered = await _interactions!.RegisterCommandsToGuildAsync(guild.Id);
+
+        return (removedGlobal, previousGuild, registered.Count);
+    }
+
+    private static async Task<int> DeleteStaleGlobalCommandsAsync()
+    {
+        var existing = await _client!.Rest.GetGlobalApplicationCommands();
+
+        if (existing.Count > 0)
+        {
+            await _client.Rest.DeleteAllGlobalCommandsAsync();
+        }
+
+        return existing.Count;
+    }
+
+    private static async Task OnReadyAsync()
+    {
+        await _ready.RunOnceAsync("Глобальные команды", async () =>
+        {
+            var removed = await DeleteStaleGlobalCommandsAsync();
+
+            if (removed > 0)
+            {
+                BotLogger.Information("Удалено глобальных команд: {Count}", removed);
+            }
+        });
+
+        foreach (var guild in _client!.Guilds)
+        {
+            await _ready.RunOnceAsync($"Команды сервера {guild.Id}", async () =>
+            {
+                await _interactions!.RegisterCommandsToGuildAsync(guild.Id);
+                BotLogger.Information("Команды зарегистрированы на сервере {Guild}", guild.Name);
+            });
+        }
+
+        await _ready.RunOnceAsync("Журнал", BotLogger.InitializeSessionAsync);
+
+        await _ready.RunOnceAsync("Эмодзи", async () =>
+        {
+            await BotEmotes.EnsureAsync(_client);
+
+            if (BotEmotes.Telegram == null || BotEmotes.X == null || BotEmotes.Youtube == null || BotEmotes.Loading == null)
+            {
+                throw new InvalidOperationException("Не все эмодзи доступны");
+            }
+        });
+
+        await _ready.RunOnceAsync("Имена голосовых каналов", () =>
+        {
+            ChannelRenameWatcher.RestoreOnStartup(_client);
+            return Task.CompletedTask;
+        });
+    }
+
+    // Повторные Ready могут пересекаться. После ошибки повторяется только незавершённый этап.
+    internal sealed class ReadySteps
+    {
+        private readonly SemaphoreSlim _gate = new(1, 1);
+        private readonly HashSet<string> _completed = [];
+
+        internal async Task RunOnceAsync(string step, Func<Task> initialize)
+        {
+            await _gate.WaitAsync();
+
+            try
+            {
+                if (_completed.Contains(step))
+                {
+                    return;
+                }
+
+                await initialize();
+                _completed.Add(step);
+            }
+            catch (Exception ex)
+            {
+                BotLogger.Error("Не удалось выполнить этап запуска «{Step}»: {ErrorType}", step, ex.GetType().Name);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+    }
+
+    private static async Task OnInteractionCreatedAsync(SocketInteraction interaction)
+    {
+        var context = new SocketInteractionContext(_client!, interaction);
+
+        var result = await _interactions!.ExecuteCommandAsync(context, services: null);
+
+        if (!result.IsSuccess)
+        {
+            BotLogger.Error("Команда не выполнена ({Error}), взаимодействие {Id}", result.Error?.ToString() ?? "неизвестно", interaction.Id);
+        }
+    }
+
+    private static Task Dispatch(Func<Task> handle)
+    {
+        BackgroundTasks.Run(handle);
+        return Task.CompletedTask;
+    }
+
+    private static Task OnLog(LogMessage message)
+    {
+        var level = message.Severity switch
+        {
+            LogSeverity.Critical => LogEventLevel.Fatal,
+            LogSeverity.Error => LogEventLevel.Error,
+            LogSeverity.Warning => LogEventLevel.Warning,
+            LogSeverity.Info => LogEventLevel.Information,
+            LogSeverity.Verbose => LogEventLevel.Verbose,
+            LogSeverity.Debug => LogEventLevel.Debug,
+            _ => LogEventLevel.Information
+        };
+
+        if (message.Exception != null)
+        {
+            BotLogger.Write(level, null, "[{Source}] {ErrorType}", message.Source, message.Exception.GetType().Name);
+        }
+        else
+        {
+            BotLogger.Write(level, null, "[{Source}] {Message}", message.Source, message.Message);
+        }
+
+        return Task.CompletedTask;
+    }
+}

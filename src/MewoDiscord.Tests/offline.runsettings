@@ -1,7 +1,6 @@
 <RunSettings>
   <RunConfiguration>
     <TreatNoTestsAsError>true</TreatNoTestsAsError>
-    <!-- Явно выбираем автономные группы. Тесты АИ_* обращаются к внешним сервисам. -->
-    <TestCaseFilter>FullyQualifiedName~.Regex_|FullyQualifiedName~.Store_|FullyQualifiedName~.Telegram_|FullyQualifiedName~.X_|FullyQualifiedName~.Watcher_|FullyQualifiedName~.Gpt_|FullyQualifiedName~.Messages_|FullyQualifiedName~.Action_|FullyQualifiedName~.Mentions_|FullyQualifiedName~.Media_|FullyQualifiedName~.Events_</TestCaseFilter>
+    <TestCaseFilter>Category=Offline</TestCaseFilter>
   </RunConfiguration>
 </RunSettings>

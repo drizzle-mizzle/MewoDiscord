@@ -1,6 +1,6 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MewoDiscord", "MewoDiscord.csproj", "{90F1324E-8646-4BE7-B23B-5C2AD8FF94EA}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MewoDiscord", "MewoDiscord\MewoDiscord.csproj", "{90F1324E-8646-4BE7-B23B-5C2AD8FF94EA}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MewoDiscord.Tests", "MewoDiscord.Tests\MewoDiscord.Tests.csproj", "{1328955A-ED8C-45DA-B1CE-F3C878705C8A}"
 EndProject

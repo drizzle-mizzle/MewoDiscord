@@ -8,14 +8,15 @@ Discord-бот для небольшого сервера на C# и .NET 10. Р
 - В [README](README.md) описаны функции, настройка, DevBot и развёртывание.
 - Перед правкой прочитай нужный раздел [архитектурных заметок](docs/architecture.md).
   В них описаны причины решений и связи между модулями.
-- `src/Program.cs` связывает Discord gateway, команды и фоновые задачи. Вход для сообщений —
-  `Handlers/MessageHandler.cs`, для голоса — `Handlers/VoiceStatusHandler.cs`.
-  Пути в коде указаны относительно `src/`.
+- Проект бота находится в `src/MewoDiscord/`. Точка входа — `Program.cs`, маршрутизация —
+  `Chat/MessageHandler.cs`, голосовые события — `Voice/VoiceStatusHandler.cs`.
+  Проекты тестов и DevBot лежат рядом с проектом бота. Ресурсы находятся в `src/Files/`.
 
 ## Правила изменений
 
-- Сохраняй стиль соседнего кода. Команды находятся в `Commands/`, обработчики в `Handlers/`,
-  общие функции и состояние в `Helpers/`, клиенты и внешние инструменты в `Utils/`.
+- Папка и пространство имён соответствуют функции. Сохраняй код одной функции вместе,
+  общие компоненты Discord размещай в `DiscordUi/`, инфраструктуру в `Infrastructure/`.
+  Располагай тесты в соответствующей папке `src/MewoDiscord.Tests/`.
 - Комментарии и сообщения бота пиши по-русски. В документации к коду ссылайся на константы
   по имени. Соблюдай [.editorconfig](.editorconfig), в том числе `_camelCase` для приватных
   полей, PascalCase для приватных констант, фигурные скобки и пустую строку по SA1513.
@@ -37,8 +38,9 @@ dotnet build src/MewoDiscord.sln -c Release
 dotnet test src/MewoDiscord.Tests -c Release --no-build --settings src/MewoDiscord.Tests/offline.runsettings
 ```
 
-- Без фильтра `dotnet test` запускает также сетевые `АИ_*`. Для нового автономного теста
-  выбери существующий префикс или дополни [фильтр](src/MewoDiscord.Tests/offline.runsettings).
+- Без фильтра `dotnet test` запускает также сетевые проверки. Задавай ровно одну категорию
+  xUnit на классе или методе через `[Trait("Category", "Offline")]` или `[Trait("Category", "Network")]`.
+  Состав категорий проверяет `TestCategoryTests`.
   Классам, меняющим `AppConfig.StateDirectory`, нужна `[Collection("state-directory")]`.
 - После реализации функции или исправления автоматически выполни
   [$feature-finalize](.agents/skills/feature-finalize/SKILL.md) до первого коммита и push.
