@@ -68,7 +68,7 @@ public static class OpenRouterClient
 
         if (!response.IsSuccessStatusCode)
         {
-            BotLogger.Error("OpenRouter API ошибка {StatusCode}: {Body}", (int)response.StatusCode, responseBody);
+            BotLogger.Error("Ошибка OpenRouter API, HTTP {StatusCode}", (int)response.StatusCode);
             return string.Empty;
         }
 

@@ -11,16 +11,16 @@ internal static class StateFiles
     /// <summary>
     /// Пишет строки. <paramref name="what"/> — что записывалось, для сообщения об ошибке.
     /// </summary>
-    internal static void WriteAtomic(string path, IEnumerable<string> lines, string what) =>
+    internal static bool WriteAtomic(string path, IEnumerable<string> lines, string what) =>
         Write(path, what, temp => File.WriteAllLines(temp, lines));
 
     /// <summary>
     /// Пишет текст целиком. <paramref name="what"/> — что записывалось, для сообщения об ошибке.
     /// </summary>
-    internal static void WriteAtomic(string path, string content, string what) =>
+    internal static bool WriteAtomic(string path, string content, string what) =>
         Write(path, what, temp => File.WriteAllText(temp, content));
 
-    private static void Write(string path, string what, Action<string> writeTo)
+    private static bool Write(string path, string what, Action<string> writeTo)
     {
         try
         {
@@ -34,10 +34,12 @@ internal static class StateFiles
             var tempPath = path + ".tmp";
             writeTo(tempPath);
             File.Move(tempPath, path, overwrite: true);
+            return true;
         }
         catch (Exception ex)
         {
             BotLogger.Error("Ошибка записи {What}: {Message}", what, ex.Message);
+            return false;
         }
     }
 }

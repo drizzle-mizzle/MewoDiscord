@@ -27,12 +27,6 @@ public static class YtDlpRunner
     /// </summary>
     internal const double MaxAccurateCutSeconds = 300;
 
-    /// <summary>
-    /// Сколько символов вывода yt-dlp писать в лог при отказе. Интересен всегда конец,
-    /// но не одна последняя строка: причина часто в предупреждении перед ней.
-    /// </summary>
-    private const int TailLength = 800;
-
     private const int ProbeTimeoutSeconds = 90;
 
     private const int VersionTimeoutSeconds = 15;
@@ -85,6 +79,7 @@ public static class YtDlpRunner
         /// На диске кончилось место — качание прервал сторож.
         /// </summary>
         NoRoom,
+        DiskUnknown,
         Failed
     }
 
@@ -155,10 +150,7 @@ public static class YtDlpRunner
 
             if (!result.Ok)
             {
-                var failure = result.TimedOut ? YtDlpFailure.Failed : Classify(result.StandardError);
-                LogFailure("разведка", videoId, failure, arguments, result.StandardError);
-
-                return (null, failure);
+                return (null, ReportFailure("анализ", videoId, result));
             }
 
             var meta = ParseMeta(result.StandardOutput);
@@ -167,7 +159,7 @@ public static class YtDlpRunner
         }
         catch (Exception ex)
         {
-            BotLogger.Error("Не удалось запустить yt-dlp: {Message}", ex.Message);
+            BotLogger.Error("Не удалось запустить yt-dlp: {ErrorType}", ex.GetType().Name);
             return (null, YtDlpFailure.Failed);
         }
     }
@@ -212,12 +204,7 @@ public static class YtDlpRunner
 
             if (!result.Ok)
             {
-                var failure = result.TimedOut
-                    ? watchdogVerdict ?? YtDlpFailure.Failed
-                    : Classify(result.StandardError);
-                LogFailure("качание", videoId, failure, arguments, result.StandardError);
-
-                return (null, failure);
+                return (null, ReportFailure("скачивание", videoId, result, watchdogVerdict));
             }
 
             var path = LocateResult(workspace, result.StandardOutput);
@@ -226,7 +213,7 @@ public static class YtDlpRunner
         }
         catch (Exception ex)
         {
-            BotLogger.Error("Ошибка скачивания видео: {Message}", ex.Message);
+            BotLogger.Error("Ошибка скачивания видео: {ErrorType}", ex.GetType().Name);
             return (null, YtDlpFailure.Failed);
         }
     }
@@ -248,7 +235,7 @@ public static class YtDlpRunner
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("yt-dlp не отвечает: {Message}", ex.Message);
+            BotLogger.Warning("yt-dlp не отвечает: {ErrorType}", ex.GetType().Name);
             return null;
         }
     }
@@ -686,7 +673,13 @@ public static class YtDlpRunner
         {
             await Task.Delay(TimeSpan.FromSeconds(WatchdogIntervalSeconds), token);
 
-            var size = workspace.UsedBytes;
+            if (workspace.Measure() is not { } disk)
+            {
+                report(YtDlpFailure.DiskUnknown);
+                return;
+            }
+
+            var size = disk.UsedBytes;
 
             if (size > hardCapBytes)
             {
@@ -695,7 +688,7 @@ public static class YtDlpRunner
                 return;
             }
 
-            if (!workspace.HasRoomFor(0))
+            if (disk.RemainingBytes <= 0)
             {
                 BotLogger.Warning("Место на диске кончилось — прерываю качание");
                 report(YtDlpFailure.NoRoom);
@@ -723,35 +716,17 @@ public static class YtDlpRunner
 
     private static string Number(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
 
-    /// <summary>
-    /// Пишет в лог отказ вместе со списком аргументов. Аргументы обязательны: без них
-    /// по одному тексту ошибки не отличить «yt-dlp не может» от «мы попросили не то»,
-    /// а разница между разведкой из бота и той же ссылкой из консоли — как раз в них.
-    /// Секретов здесь нет: адрес собран из идентификатора видео, остальное — конфиг,
-    /// который писал администратор.
-    /// </summary>
-    private static void LogFailure(
+    internal static YtDlpFailure ReportFailure(
         string stage,
         string videoId,
-        YtDlpFailure failure,
-        IReadOnlyList<string> arguments,
-        string stderr) =>
-        BotLogger.Warning(
-            "yt-dlp: {Stage} {Id} не удалась ({Failure})\nАргументы: {Arguments}\nВывод: {Error}",
-            stage,
-            videoId,
-            failure,
-            string.Join(' ', arguments),
-            Tail(stderr));
-
-    /// <summary>
-    /// Хвост вывода для лога: yt-dlp бывает многословен, а интересен всегда конец.
-    /// </summary>
-    private static string Tail(string text)
+        ProcessRunner.ProcessResult result,
+        YtDlpFailure? watchdogVerdict = null)
     {
-        var trimmed = text.Trim();
-
-        return trimmed.Length <= TailLength ? trimmed : trimmed[^TailLength..];
+        var failure = result.TimedOut
+            ? watchdogVerdict ?? YtDlpFailure.Failed
+            : Classify(result.StandardError);
+        BotLogger.Warning("yt-dlp: {Stage} {Id}, код {ExitCode}, ошибка {Failure}", stage, videoId, result.ExitCode, failure);
+        return failure;
     }
 
     #endregion

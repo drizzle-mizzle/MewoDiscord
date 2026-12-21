@@ -12,12 +12,10 @@ public class SayCommand : InteractionModuleBase<SocketInteractionContext>
         [Summary("text", "Текст сообщения")]
         string text)
     {
-        await Context.Channel.SendMessageAsync(text);
-        // Текст в журнал обязателен: сообщение уходит от имени бота, и без него нельзя
-        // сопоставить реплику с тем, кто её продиктовал
+        var sent = await Context.Channel.SendMessageAsync(text);
         BotLogger.LogCommand(
-            "{User} использовал /say в #{Channel}: {Text}",
-            Context.User.Username, Context.Channel.Name, text);
+            "{User} использовал /say в #{Channel}, сообщение {MessageId}",
+            Context.User.Username, Context.Channel.Name, sent.Id);
         await RespondAsync(embed: BotEmbeds.Success(BotMessages.SayDone()), ephemeral: true);
     }
 }

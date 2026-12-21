@@ -206,7 +206,7 @@ public static class XTranslationHandler
                 }
                 catch (Exception ex)
                 {
-                    BotLogger.Error(ex, "Ошибка перевода X-карточки {MessageId}: {Message}", message.Id, ex.Message);
+                    BotLogger.Error("Ошибка перевода X-карточки {MessageId}: {ErrorType}", message.Id, ex.GetType().Name);
                     result = TranslationResult.Failed;
                 }
 

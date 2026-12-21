@@ -136,7 +136,7 @@ public static partial class MessageHandler
         }
 
         var originalBadWords = FindOriginalWords(userMessage.Content, badWords);
-        BotLogger.LogAi("AI_CENSOR_SETTINGS", "Обнаружен мат от {User}: {BadWords}", userMessage.Author.Username, string.Join(", ", originalBadWords));
+        BotLogger.LogAi("AI_CENSOR_SETTINGS", "Обнаружен мат от {User}, слов: {Count}", userMessage.Author.Username, originalBadWords.Count);
         await HandleProfanityAsync(userMessage, originalBadWords);
         return true;
     }
@@ -169,7 +169,7 @@ public static partial class MessageHandler
         }
 
         var originalWords = FindOriginalWords(message.Content, foundWords);
-        BotLogger.LogAi("AI_SWEARS_CHECKER_SETTINGS", "Регулярка нашла подозрительные слова от {User}: {Words}", message.Author.Username, string.Join(", ", originalWords));
+        BotLogger.LogAi("AI_SWEARS_CHECKER_SETTINGS", "Регулярка нашла подозрительные слова от {User}, слов: {Count}", message.Author.Username, originalWords.Count);
 
         var confirmed = await VerifySwearsWithAiAsync(originalWords);
 
@@ -179,7 +179,7 @@ public static partial class MessageHandler
             return false;
         }
 
-        BotLogger.LogAi("AI_SWEARS_CHECKER_SETTINGS", "ИИ подтвердил мат от {User}: {Words}", message.Author.Username, string.Join(", ", originalWords));
+        BotLogger.LogAi("AI_SWEARS_CHECKER_SETTINGS", "ИИ подтвердил мат от {User}, слов: {Count}", message.Author.Username, originalWords.Count);
         AddToDictionary(foundWords);
         await HandleProfanityAsync(message, originalWords);
         return true;
@@ -298,7 +298,7 @@ public static partial class MessageHandler
             var existing = File.Exists(DictionaryPath) ? File.ReadAllText(DictionaryPath).Trim() : string.Empty;
             var separator = existing.Length > 0 ? ", " : string.Empty;
             File.WriteAllText(DictionaryPath, existing + separator + string.Join(", ", newWords));
-            BotLogger.Information("Словарь пополнен: {Words}", string.Join(", ", newWords));
+            BotLogger.Information("В словарь добавлено слов: {Count}", newWords.Count);
         }
         catch (Exception ex)
         {

@@ -99,7 +99,7 @@ public class ChatGptAuthCommands : InteractionModuleBase<SocketInteractionContex
 
         var result = await ChatGptAuthClient.CompleteLoginAsync(modal.RedirectUrl.Trim());
 
-        BotLogger.LogCommand("/chatgpt-auth login (вставка ссылки) — {User}: {Result}", Context.User.Username, result.Ok ? "успех" : result.Error ?? "ошибка");
+        BotLogger.LogCommand("/chatgpt-auth login (вставка ссылки) — {User}: {Result}", Context.User.Username, result.Ok ? "успех" : "ошибка");
 
         await FollowupAsync(
             embed: result.Ok

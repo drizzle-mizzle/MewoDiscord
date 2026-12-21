@@ -158,7 +158,13 @@ public static partial class DownloadVideo
             return;
         }
 
-        if (!workspace.HasRoomFor(choice.EstimatedBytes))
+        if (workspace.Measure()?.RemainingBytes is not { } available)
+        {
+            await MediaReply.SendEmbedAsync(message, BotEmbeds.Warning(BotMessages.MediaDiskUnknown()));
+            return;
+        }
+
+        if (available <= 0 || choice.EstimatedBytes > available)
         {
             await MediaReply.SendEmbedAsync(message, BotEmbeds.Warning(BotMessages.YoutubeNoRoom()));
             return;
@@ -263,15 +269,14 @@ public static partial class DownloadVideo
             await MediaReply.EditEmbedAsync(progress, BotEmbeds.Info(BotMessages.YoutubeCompressing()));
         }
 
-        var (result, shrunk) = await ShrinkAsync(workspace, working, info, uploadLimit, outputSeconds, clock, displayName);
+        var (result, shrunk, error) = await ShrinkAsync(workspace, working, info, uploadLimit, outputSeconds, clock, displayName);
 
         if (result == null)
         {
-            await MediaReply.SendEmbedAsync(
-                message,
-                BotEmbeds.Warning(Path.GetExtension(working) == ".gif"
-                    ? BotMessages.MediaGifTooHeavy()
-                    : BotMessages.MediaShrinkFailed(DiscordLimits.FormatSize(uploadLimit))));
+            error ??= Path.GetExtension(working) == ".gif"
+                ? BotMessages.MediaGifTooHeavy()
+                : BotMessages.MediaShrinkFailed(DiscordLimits.FormatSize(uploadLimit));
+            await MediaReply.SendEmbedAsync(message, BotEmbeds.Warning(error));
 
             return;
         }
@@ -313,7 +318,7 @@ public static partial class DownloadVideo
     /// Круги пережатия под лимит вложения. Каждый круг читает один и тот же исходник
     /// и сносит артефакт предыдущего: цепочка перекодирований копила бы потери.
     /// </summary>
-    private static async Task<(string? Path, bool Shrunk)> ShrinkAsync(
+    private static async Task<(string? Path, bool Shrunk, string? Error)> ShrinkAsync(
         MediaWorkspace workspace,
         string workingPath,
         FfmpegRunner.MediaInfo info,
@@ -327,7 +332,7 @@ public static partial class DownloadVideo
 
         if (size <= target)
         {
-            return (workingPath, false);
+            return (workingPath, false, null);
         }
 
         var sourceFormat = Path.GetExtension(workingPath).TrimStart('.').ToLowerInvariant();
@@ -372,7 +377,7 @@ public static partial class DownloadVideo
 
             if (encoded.FilePath == null)
             {
-                break;
+                return (null, true, encoded.Error);
             }
 
             previous = encoded.FilePath;
@@ -386,7 +391,7 @@ public static partial class DownloadVideo
 
             if (encodedSize <= target)
             {
-                return (encoded.FilePath, true);
+                return (encoded.FilePath, true, null);
             }
 
             settings = MediaShrink.Correct(kind, settings, encodedSize, target, info, outputSeconds);
@@ -397,7 +402,7 @@ public static partial class DownloadVideo
             MediaWorkspace.Delete(previous);
         }
 
-        return (null, true);
+        return (null, true, null);
     }
 
     internal static MediaShrink.ShrinkKind ResolveKind(string format)
@@ -423,8 +428,6 @@ public static partial class DownloadVideo
             $"{MediaPlanParser.PromptHeader}\n\n{PlanFields}\n\n"
             + $"Видео идёт {meta.DurationSeconds.ToString("0.#", CultureInfo.InvariantCulture)} с.\n\n"
             + $"Просьба пользователя:\n\"\"\"\n{text}\n\"\"\"");
-
-        BotLogger.LogAi(BotLogger.ChatGptThreadKey, "📺 План для {Title}: {Plan}", meta.Title, answer);
 
         if (string.IsNullOrWhiteSpace(answer))
         {
@@ -501,6 +504,7 @@ public static partial class DownloadVideo
         YtDlpRunner.YtDlpFailure.TooBig => BotMessages.YoutubeTooBig(
             DiscordLimits.FormatSize((long)AppConfig.MediaSettings.MaxSourceMb * 1024 * 1024)),
         YtDlpRunner.YtDlpFailure.NoRoom => BotMessages.YoutubeNoRoom(),
+        YtDlpRunner.YtDlpFailure.DiskUnknown => BotMessages.MediaDiskUnknown(),
         _ => BotMessages.YoutubeFailed()
     };
 

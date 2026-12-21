@@ -136,10 +136,9 @@ public static class YoutubeVideoClient
             if (!response.IsSuccessStatusCode)
             {
                 BotLogger.Warning(
-                    "YouTube Data API не ответил для {Id}: {Status} {Reason}",
+                    "YouTube Data API не ответил для {Id}: {Status}",
                     videoId,
-                    (int)response.StatusCode,
-                    ParseApiError(body) ?? string.Empty);
+                    (int)response.StatusCode);
 
                 return (false, null);
             }
@@ -155,7 +154,7 @@ public static class YoutubeVideoClient
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось спросить YouTube Data API о {Id}: {Message}", videoId, ex.Message);
+            BotLogger.Warning("Не удалось спросить YouTube Data API о {Id}: {ErrorType}", videoId, ex.GetType().Name);
             return (false, null);
         }
     }
@@ -167,24 +166,20 @@ public static class YoutubeVideoClient
             var (html, finalUrl) = await GetFromYoutubeAsync(YoutubeLinks.WatchUrl(videoId));
             var page = ParsePage(html, videoId);
 
-            // Пропавшая дата без записи в лог неотличима от «так и задумано». Главные улики —
-            // куда привели переадресации и заголовок пришедшей страницы: вместо страницы
-            // видео YouTube бывает отдаёт согласие с куки или проверку на робота
             if (page?.PublishedAt == null)
             {
                 BotLogger.Warning(
-                    "Страница видео YouTube {Id} пришла без даты: {Url}, {Length} символов, заголовок «{Title}»",
+                    "Страница видео YouTube {Id} пришла без даты: {Host}, {Length} символов",
                     videoId,
-                    finalUrl?.ToString() ?? "?",
-                    html.Length,
-                    _parser.ParseDocument(html).Title ?? string.Empty);
+                    finalUrl?.Host ?? "?",
+                    html.Length);
             }
 
             return page;
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось получить страницу видео YouTube {Id}: {Message}", videoId, ex.Message);
+            BotLogger.Warning("Не удалось получить страницу видео YouTube {Id}: {ErrorType}", videoId, ex.GetType().Name);
             return null;
         }
     }
@@ -204,7 +199,7 @@ public static class YoutubeVideoClient
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Return YouTube Dislike не ответил для {Id}: {Message}", videoId, ex.Message);
+            BotLogger.Warning("Return YouTube Dislike не ответил для {Id}: {ErrorType}", videoId, ex.GetType().Name);
             return null;
         }
     }
@@ -223,7 +218,7 @@ public static class YoutubeVideoClient
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("oEmbed не отдал видео YouTube {Id}: {Message}", videoId, ex.Message);
+            BotLogger.Warning("oEmbed не отдал видео YouTube {Id}: {ErrorType}", videoId, ex.GetType().Name);
             return null;
         }
     }
@@ -287,27 +282,6 @@ public static class YoutubeVideoClient
             }
 
             return new ApiVideo(title, ParseDate(JsonRead.Text(snippet, "publishedAt")), views, likes);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Причина отказа Data API из тела ошибки: неверный ключ, кончилась квота, API не включён
-    /// в проекте. Ключа в тексте нет — его можно писать в лог.
-    /// </summary>
-    internal static string? ParseApiError(string json)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
-
-            return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error)
-                ? JsonRead.Text(error, "message")
-                : null;
         }
         catch (JsonException)
         {

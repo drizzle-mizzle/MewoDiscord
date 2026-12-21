@@ -146,11 +146,6 @@ public class YoutubePreviewTests
         // Удалённое или выдуманное видео — пустой список, а не ошибка
         Assert.Null(YoutubeVideoClient.ParseApiVideo("""{"kind":"youtube#videoListResponse","items":[]}"""));
         Assert.Null(YoutubeVideoClient.ParseApiVideo("не json"));
-
-        Assert.Equal(
-            "API key not valid. Please pass a valid API key.",
-            YoutubeVideoClient.ParseApiError(
-                """{"error":{"code":400,"message":"API key not valid. Please pass a valid API key."}}"""));
     }
 
     [Fact]

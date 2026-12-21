@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 
 using Discord;
+using Discord.Rest;
 using Discord.WebSocket;
 
 using MewoDiscord.Helpers;
@@ -110,7 +111,7 @@ public static partial class PostMediaHandler
                     }
                     catch (Exception ex)
                     {
-                        BotLogger.Error("Ошибка обработки ссылки {Url}: {Message}", request.Url, ex.Message);
+                        BotLogger.Error("Ошибка обработки ссылки в сообщении {Id}: {ErrorType}", message.Id, ex.GetType().Name);
                     }
                 }
             }
@@ -181,7 +182,7 @@ public static partial class PostMediaHandler
             }
 
             var reference = new MessageReference(message.Id, failIfNotExists: false);
-            IUserMessage sent;
+            RestUserMessage sent;
 
             if (attachments.Count > 0)
             {
@@ -211,11 +212,11 @@ public static partial class PostMediaHandler
                 catch (Exception ex)
                 {
                     // Дополнительное действие не должно отменять уже успешный ответ на пост
-                    BotLogger.Warning("Не удалось настроить действия для поста {Url}: {Message}", request.Url, ex.Message);
+                    BotLogger.Warning("Не удалось настроить действия для поста {Id}: {ErrorType}", sent.Id, ex.GetType().Name);
                 }
             }
 
-            BotLogger.Information("Пост {Url} — отправлено файлов {Count}", request.Url, attachments.Count);
+            BotLogger.Information("Пост {Id} — отправлено файлов {Count}", sent.Id, attachments.Count);
             return true;
         }
         finally

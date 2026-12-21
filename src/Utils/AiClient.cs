@@ -4,7 +4,6 @@ namespace MewoDiscord.Utils;
 
 /// <summary>
 /// Точка входа для ИИ-запросов через OpenRouter API.
-/// Логирует полный запрос (system + prompt) и ответ в соответствующий AI-тред.
 /// **Код недостижим**: точки входа ИИ-части убраны из бота, а её настройки удалены
 /// из config.ini (архив промптов — Files/ai_prompts.legacy.ini). Оставлен до переезда
 /// ИИ-части на прокси-API; секции читаются напрямую, поэтому оживает возвратом
@@ -42,61 +41,12 @@ public static class AiClient
     /// <summary>
     /// Отправляет одно сообщение и возвращает текстовый ответ.
     /// </summary>
-    public static async Task<string> CompleteAsync(AiSectionConfig cfg, string userMessage, string? systemPrompt = null, int? maxTokens = null, double? temperature = null)
-    {
-        LogRequest(cfg.SectionName, systemPrompt, userMessage);
-
-        var reply = await OpenRouterClient.CompleteAsync(
-            ApiKey, cfg.Model, userMessage, systemPrompt, maxTokens, temperature);
-
-        LogResponse(cfg.SectionName, reply);
-        return reply;
-    }
+    public static Task<string> CompleteAsync(AiSectionConfig cfg, string userMessage, string? systemPrompt = null, int? maxTokens = null, double? temperature = null) =>
+        OpenRouterClient.CompleteAsync(ApiKey, cfg.Model, userMessage, systemPrompt, maxTokens, temperature);
 
     /// <summary>
     /// Отправляет историю сообщений и возвращает текстовый ответ.
     /// </summary>
-    public static async Task<string> CompleteAsync(AiSectionConfig cfg, List<OpenRouterClient.ChatMessage> messages, string? systemPrompt = null, int? maxTokens = null, double? temperature = null)
-    {
-        var lastMessage = messages.LastOrDefault()?.Content ?? "(пусто)";
-        LogRequest(cfg.SectionName, systemPrompt, lastMessage);
-
-        var reply = await OpenRouterClient.CompleteAsync(
-            ApiKey, cfg.Model, messages, systemPrompt, maxTokens, temperature);
-
-        LogResponse(cfg.SectionName, reply);
-        return reply;
-    }
-
-    /// <summary>
-    /// Логирует полный запрос к ИИ: system prompt + user prompt в одном сообщении.
-    /// </summary>
-    private static void LogRequest(string sectionName, string? systemPrompt, string userMessage)
-    {
-        var parts = new List<string>();
-
-        if (!string.IsNullOrEmpty(systemPrompt))
-        {
-            parts.Add($"🧠 System:\n{systemPrompt}");
-        }
-
-        parts.Add($"📤 Prompt:\n{userMessage}");
-
-        BotLogger.LogAi(sectionName, string.Join("\n\n", parts));
-    }
-
-    /// <summary>
-    /// Логирует ответ от ИИ.
-    /// </summary>
-    private static void LogResponse(string sectionName, string reply)
-    {
-        if (!string.IsNullOrEmpty(reply))
-        {
-            BotLogger.LogAi(sectionName, "📥 Ответ: {Reply}", reply);
-        }
-        else
-        {
-            BotLogger.LogAi(sectionName, "⚠️ Пустой ответ от ИИ");
-        }
-    }
+    public static Task<string> CompleteAsync(AiSectionConfig cfg, List<OpenRouterClient.ChatMessage> messages, string? systemPrompt = null, int? maxTokens = null, double? temperature = null) =>
+        OpenRouterClient.CompleteAsync(ApiKey, cfg.Model, messages, systemPrompt, maxTokens, temperature);
 }

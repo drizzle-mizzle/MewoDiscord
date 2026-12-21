@@ -244,6 +244,12 @@ public static class BotMessages
     public static string MediaFailed() =>
         Format(nameof(MediaFailed));
 
+    public static string MediaDiskUnknown() =>
+        Format(nameof(MediaDiskUnknown));
+
+    public static string MediaEncodeTimeout() =>
+        Format(nameof(MediaEncodeTimeout));
+
     public static string MediaBusy(string what) =>
         Format(nameof(MediaBusy), ("{what}", what));
 

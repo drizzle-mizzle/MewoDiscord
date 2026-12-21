@@ -82,12 +82,14 @@ public static class ChatGptSessionStore
                     return;
                 }
 
+                var skipped = 0;
                 foreach (var line in File.ReadAllLines(IndexPath))
                 {
                     var entry = ParseIndexLine(line);
 
                     if (entry == null)
                     {
+                        skipped++;
                         continue;
                     }
 
@@ -101,7 +103,10 @@ public static class ChatGptSessionStore
                 }
 
                 BotLogger.Information("Загружено сессий ChatGPT: {Count}", _sessions.Count);
-                DeleteOrphanStates();
+                if (skipped > 0)
+                {
+                    BotLogger.Warning("Пропущено повреждённых записей индекса ChatGPT: {Count}. Файлы истории сохранены", skipped);
+                }
             }
             catch (Exception ex)
             {
@@ -128,18 +133,32 @@ public static class ChatGptSessionStore
 
             _sessions[entry.Id] = entry;
 
+            var evicted = new List<string>();
             while (_sessions.Count > MaxSessions)
             {
                 var oldest = _sessions.Values.MinBy(e => e.UpdatedAtUtc)!;
                 _sessions.Remove(oldest.Id);
-                DeleteStateFile(oldest.Id);
+                evicted.Add(oldest.Id);
             }
 
-            SaveIndex();
-            SaveState(entry);
+            // Отсутствие сессии в прочитанном индексе не доказывает, что её вытеснили.
+            if (SaveIndex())
+            {
+                foreach (var id in evicted)
+                {
+                    DeleteStateFile(id);
+                }
+            }
 
+            SaveState(entry);
             return entry;
         }
+    }
+
+    internal static SessionEntry? FindInChannel(ulong guildId, ulong channelId, ulong messageId)
+    {
+        var entry = FindByMessageId(messageId);
+        return entry?.GuildId == guildId && entry.ChannelId == channelId ? entry : null;
     }
 
     /// <summary>
@@ -236,47 +255,6 @@ public static class ChatGptSessionStore
     #region Internals
 
     /// <summary>
-    /// Сносит файлы состояния, которых нет в индексе: такие остаются от вытеснений,
-    /// заставших сессию за работой, и сами по себе не исчезают.
-    /// </summary>
-    private static void DeleteOrphanStates()
-    {
-        try
-        {
-            if (!Directory.Exists(StateDirectory))
-            {
-                return;
-            }
-
-            // Индекс есть, но не дал ни одной записи — скорее всего он побился, а не все
-            // сессии разом кончились. Сносить по такому поводу все состояния нельзя:
-            // индекс восстановится с ближайшим Rebind, а история — уже никогда
-            if (_sessions.Count == 0)
-            {
-                return;
-            }
-
-            var orphans = Directory.GetFiles(StateDirectory, "*.json")
-                .Where(path => !_sessions.ContainsKey(Path.GetFileNameWithoutExtension(path)))
-                .ToList();
-
-            foreach (var path in orphans)
-            {
-                File.Delete(path);
-            }
-
-            if (orphans.Count > 0)
-            {
-                BotLogger.Information("Удалено осиротевших состояний сессий ChatGPT: {Count}", orphans.Count);
-            }
-        }
-        catch (Exception ex)
-        {
-            BotLogger.Warning("Не удалось подчистить состояния сессий ChatGPT: {Message}", ex.Message);
-        }
-    }
-
-    /// <summary>
     /// Метка времени, строго больше предыдущей выданной.
     /// </summary>
     private static DateTime NextStamp()
@@ -302,7 +280,8 @@ public static class ChatGptSessionStore
     {
         var parts = line.Trim().Split('|');
 
-        if (parts.Length is not (5 or 6) || parts[0].Length == 0)
+        if (parts.Length is not (5 or 6) || parts[0].Length == 0
+            || !parts[0].All(c => char.IsLetterOrDigit(c) || c is '-' or '_'))
         {
             return null;
         }
@@ -342,12 +321,12 @@ public static class ChatGptSessionStore
         return entry;
     }
 
-    private static void SaveIndex()
+    private static bool SaveIndex()
     {
         var lines = _sessions.Values.Select(e =>
             $"{e.Id}|{e.GuildId}|{e.ChannelId}|{e.LastMessageId}|{e.UpdatedAtUtc.ToString("O", CultureInfo.InvariantCulture)}|{string.Join(',', e.RecentMessageIds)}");
 
-        StateFiles.WriteAtomic(IndexPath, lines, "индекса сессий ChatGPT");
+        return StateFiles.WriteAtomic(IndexPath, lines, "индекса сессий ChatGPT");
     }
 
     /// <summary>

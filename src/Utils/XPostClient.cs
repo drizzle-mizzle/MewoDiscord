@@ -83,7 +83,7 @@ public static class XPostClient
         catch (Exception ex)
         {
             BotLogger.Warning(
-                "Не удалось получить пост X {Id}: {Message} — идём в читалку", statusId, ex.Message);
+                "Не удалось получить пост X {Id}: {ErrorType} — идём в читалку", statusId, ex.GetType().Name);
         }
 
         return await TryGetFxPostAsync(statusId);
@@ -109,7 +109,7 @@ public static class XPostClient
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось получить пост X {Id} через читалку: {Message}", statusId, ex.Message);
+            BotLogger.Warning("Не удалось получить пост X {Id} через читалку: {ErrorType}", statusId, ex.GetType().Name);
             return null;
         }
     }
@@ -185,7 +185,7 @@ public static class XPostClient
         }
         catch (JsonException ex)
         {
-            BotLogger.Warning("Не удалось разобрать ответ X: {Message}", ex.Message);
+            BotLogger.Warning("Не удалось разобрать ответ X: {ErrorType}", ex.GetType().Name);
             return null;
         }
     }
@@ -313,7 +313,7 @@ public static class XPostClient
         }
         catch (JsonException ex)
         {
-            BotLogger.Warning("Не удалось разобрать ответ читалки: {Message}", ex.Message);
+            BotLogger.Warning("Не удалось разобрать ответ читалки: {ErrorType}", ex.GetType().Name);
             return null;
         }
     }

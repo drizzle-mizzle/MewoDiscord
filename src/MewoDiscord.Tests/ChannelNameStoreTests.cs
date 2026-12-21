@@ -1,3 +1,4 @@
+using MewoDiscord.Handlers;
 using MewoDiscord.Helpers;
 
 namespace MewoDiscord.Tests;
@@ -40,10 +41,48 @@ public class ChannelNameStoreTests : IDisposable
     [Fact]
     public void Store_ЗапомненноеИмяПереживаетПерезагрузку()
     {
-        ChannelNameStore.Remember(ChannelId, "Общение");
+        Assert.True(ChannelNameStore.Remember(ChannelId, "Общение"));
 
         ChannelNameStore.Load();
 
+        Assert.Equal("Общение", ChannelNameStore.GetOriginalName(ChannelId));
+    }
+
+    [Fact]
+    public async Task Store_СбойЗаменыФайлаНеРазрешаетПереименованиеДоУспешнойЗаписи()
+    {
+        var path = Path.Combine(_stateDirectory, "voice_channels.txt");
+        Directory.CreateDirectory(path);
+
+        var calls = 0;
+        Task<ChannelRenameWatcher.ReconcileResult> Rename()
+        {
+            calls++;
+            return Task.FromResult(ChannelRenameWatcher.ReconcileResult.Settled);
+        }
+
+        var failed = await ChannelRenameWatcher.RenameToAloneAsync(ChannelId, "Общение", Rename);
+        Assert.Equal(ChannelRenameWatcher.ReconcileResult.Retry, failed);
+        Assert.Equal(0, calls);
+        Assert.Null(ChannelNameStore.GetOriginalName(ChannelId));
+
+        Directory.Delete(path);
+        await ChannelRenameWatcher.RenameToAloneAsync(ChannelId, "Общение", Rename);
+        Assert.Equal(1, calls);
+        ChannelNameStore.Load();
+        Assert.Equal("Общение", ChannelNameStore.GetOriginalName(ChannelId));
+    }
+
+    [Fact]
+    public void Store_ПриОшибкеЗаписиСохраняетсяПредыдущееИмя()
+    {
+        Assert.True(ChannelNameStore.Remember(ChannelId, "Общение"));
+        Directory.CreateDirectory(Path.Combine(_stateDirectory, "voice_channels.txt.tmp"));
+
+        Assert.False(ChannelNameStore.Remember(ChannelId, "Новое имя"));
+        Assert.Equal("Общение", ChannelNameStore.GetOriginalName(ChannelId));
+
+        ChannelNameStore.Load();
         Assert.Equal("Общение", ChannelNameStore.GetOriginalName(ChannelId));
     }
 

@@ -157,13 +157,7 @@ public static partial class ChatGptClient
                 carry,
                 effort);
 
-            BotLogger.LogAi(
-                BotLogger.ChatGptThreadKey,
-                "📤 Чат + web_search ({Model}, рассуждения: {Effort}, картинок: {Images}):\n{Text}",
-                cfg.ChatModel,
-                effort ?? "по умолчанию",
-                turn.ImageDataUrls.Count,
-                turn.Text);
+            LogRequest(turn, RequestMode.Search);
 
             var responses = await PostJsonAsync(ResponsesPath, responsesJson);
 
@@ -200,13 +194,7 @@ public static partial class ChatGptClient
                 carry,
                 effort);
 
-            BotLogger.LogAi(
-                BotLogger.ChatGptThreadKey,
-                "📤 Чат ({Model}, рассуждения: {Effort}, картинок: {Images}):\n{Text}",
-                cfg.ChatModel,
-                effort ?? "по умолчанию",
-                turn.ImageDataUrls.Count,
-                turn.Text);
+            LogRequest(turn);
 
             var response = await PostJsonAsync(ChatCompletionsPath, json);
 
@@ -239,7 +227,7 @@ public static partial class ChatGptClient
             BotLogger.LogAi(BotLogger.ChatGptThreadKey, "🌐 Модель использовала встроенный веб-поиск");
         }
 
-        BotLogger.LogAi(BotLogger.ChatGptThreadKey, "📥 Ответ (картинок: {Images}):\n{Reply}", reply.Images.Count, reply.Text.Length > 0 ? reply.Text : "(без текста)");
+        LogReply(reply);
 
         return reply;
     }
@@ -264,7 +252,7 @@ public static partial class ChatGptClient
         var turn = PrepareUserTurn(prompt, files);
         var json = BuildChatRequestJson(model, maxTokens, [], turn);
 
-        BotLogger.LogAi(BotLogger.ChatGptThreadKey, "⚡ Инстант-запрос ({Model}):\n{Text}", model, prompt);
+        LogRequest(turn, RequestMode.Instant);
 
         var response = await PostJsonAsync(ChatCompletionsPath, json, TimeSpan.FromSeconds(InstantTimeoutSeconds));
 
@@ -273,12 +261,37 @@ public static partial class ChatGptClient
             return string.Empty;
         }
 
-        var reply = ParseChatResponse(response.Body).Text.Trim();
-
-        BotLogger.LogAi(BotLogger.ChatGptThreadKey, "⚡ Инстант-ответ:\n{Reply}", reply.Length > 0 ? reply : "(пусто)");
-
-        return reply;
+        var reply = ParseChatResponse(response.Body);
+        LogReply(reply);
+        return reply.Text.Trim();
     }
+
+    internal enum RequestMode
+    {
+        Chat,
+        Search,
+        Instant
+    }
+
+    internal static void LogRequest(ChatTurn turn, RequestMode mode = RequestMode.Chat) =>
+        BotLogger.LogAi(
+            BotLogger.ChatGptThreadKey,
+            "📤 {Mode}, символов {Length}, изображений {Images}",
+            mode switch
+            {
+                RequestMode.Instant => "Быстрый запрос",
+                RequestMode.Search => "Чат с поиском",
+                _ => "Чат"
+            },
+            turn.Text.Length,
+            turn.ImageDataUrls.Count);
+
+    internal static void LogReply(ChatReply reply) =>
+        BotLogger.LogAi(
+            BotLogger.ChatGptThreadKey,
+            "📥 Ответ, символов {Length}, изображений {Images}",
+            reply.Text.Length,
+            reply.Images.Count);
 
     #region Внутренности
 
@@ -330,7 +343,7 @@ public static partial class ChatGptClient
             if (!response.IsSuccessStatusCode)
             {
                 var status = (int)response.StatusCode;
-                BotLogger.Error("ChatGPT-прокси ошибка {StatusCode}: {Body}", status, responseBody);
+                BotLogger.Error("Ошибка ChatGPT-прокси, HTTP {StatusCode}", status);
 
                 // Умершая авторизация видна как 401/403 — подсказываем в Discord-треде
                 if (status is 401 or 403)
@@ -346,7 +359,7 @@ public static partial class ChatGptClient
         }
         catch (Exception ex)
         {
-            BotLogger.Error("ChatGPT-прокси недоступен ({Url}): {Message}", url, ex.Message);
+            BotLogger.Error("ChatGPT-прокси недоступен: {ErrorType}", ex.GetType().Name);
             return new ProxyResponse(null);
         }
     }

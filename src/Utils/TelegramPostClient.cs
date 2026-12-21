@@ -46,14 +46,14 @@ public static partial class TelegramPostClient
             // вёрстку виджета. Без записи в лог это неотличимо от «не увидел ссылку»
             if (post == null && !string.IsNullOrWhiteSpace(html))
             {
-                BotLogger.Warning("Пост Telegram {Url} не разобрался: вёрстка виджета изменилась?", url);
+                BotLogger.Warning("Не удалось разобрать пост Telegram {Id}", postId);
             }
 
             return post;
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось получить пост Telegram {Url}: {Message}", url, ex.Message);
+            BotLogger.Warning("Не удалось получить пост Telegram {Id}: {ErrorType}", postId, ex.GetType().Name);
             return null;
         }
     }

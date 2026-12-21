@@ -142,7 +142,7 @@ public static class CustomAiActionHandler
             }
             catch (Exception ex)
             {
-                BotLogger.Error(ex, "Ошибка выполнения действия {Id}", context.Action.Id);
+                BotLogger.Error("Ошибка выполнения действия {Id}: {ErrorType}", context.Action.Id, ex.GetType().Name);
             }
         });
     }

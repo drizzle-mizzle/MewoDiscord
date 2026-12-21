@@ -92,6 +92,71 @@ public class VoiceStatusHandlerTests
     }
 
     [Theory]
+    [InlineData(2, 1)]
+    [InlineData(1, 2)]
+    [InlineData(null, 0)]
+    public async Task Watcher_ПослеСменыКаналаИлиСоставаТолькоСнимаетКнопку(int? current, int count)
+    {
+        Assert.Equal(VoiceStatusHandler.AloneAlarm.Disconnect,
+            VoiceStatusHandler.DecideAlarm(1, Loner, Loner, asked: true));
+
+        var cleaned = false;
+        await VoiceStatusHandler.DisconnectAloneAsync(1, (ulong?)current, count,
+            () => throw new InvalidOperationException(),
+            () => throw new InvalidOperationException(),
+            () =>
+            {
+                cleaned = true;
+                return Task.CompletedTask;
+            });
+        Assert.True(cleaned);
+    }
+
+    [Fact]
+    public async Task Watcher_ЖурналИКнопкаЖдутПодтвержденияОтключения()
+    {
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<string>();
+        var pending = VoiceStatusHandler.DisconnectAloneAsync(1, 1, 1,
+            () =>
+            {
+                calls.Add("отключение");
+                return sent.Task;
+            },
+            () =>
+            {
+                calls.Add("журнал");
+                return Task.CompletedTask;
+            },
+            () =>
+            {
+                calls.Add("кнопка");
+                return Task.CompletedTask;
+            });
+
+        Assert.Equal(["отключение"], calls);
+        sent.SetResult();
+        await pending;
+        Assert.Equal(["отключение", "журнал", "кнопка"], calls);
+    }
+
+    [Fact]
+    public async Task Watcher_ПриОтказеDiscordСнимаетКнопкуБезЗаписиОбОтключении()
+    {
+        var cleaned = false;
+        await Assert.ThrowsAsync<HttpRequestException>(() => VoiceStatusHandler.DisconnectAloneAsync(1, 1, 1,
+            () => Task.FromException(new HttpRequestException()),
+            () => throw new InvalidOperationException(),
+            () =>
+            {
+                cleaned = true;
+                return Task.CompletedTask;
+            }));
+
+        Assert.True(cleaned);
+    }
+
+    [Theory]
     [InlineData(0, "0сек")]
     [InlineData(59, "59сек")]
     [InlineData(60, "1мин 0сек")]

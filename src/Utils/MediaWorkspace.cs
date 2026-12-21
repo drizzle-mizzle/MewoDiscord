@@ -3,11 +3,7 @@
 namespace MewoDiscord.Utils;
 
 /// <summary>
-/// Право на работу с медиа: единственный слот, свой временный каталог и бюджет диска —
-/// один объект. Каталог нельзя получить, не заняв слот, а <see cref="Dispose"/> и слот
-/// отпускает, и каталог сносит.
-/// Операции идут по одной: параллельные yt-dlp и ffmpeg кладут маленький сервер,
-/// а два двухгигабайтных исходника не влезут в выделенное место.
+/// Эксклюзивный слот, временный каталог и бюджет диска одной медиаоперации.
 /// </summary>
 public sealed class MediaWorkspace : IDisposable
 {
@@ -22,9 +18,12 @@ public sealed class MediaWorkspace : IDisposable
     public static readonly TimeSpan DownloadGrace = TimeSpan.Zero;
 
     /// <summary>
-    /// Свободное место, которое не трогаем ни при каких условиях.
+    /// Целевой резерв свободного места на томе.
     /// </summary>
-    private const long ReserveBytes = 512L * 1024 * 1024;
+    internal const long ReserveBytes = 512L * 1024 * 1024;
+
+    private const string JobsDirectory = ".mewo-jobs";
+    private const string OwnerFile = ".mewo-owner";
 
     /// <summary>
     /// Пауза перед повтором удаления: только что убитый процесс может ещё держать хэндл.
@@ -32,6 +31,12 @@ public sealed class MediaWorkspace : IDisposable
     private const int DeleteRetryMs = 200;
 
     private static readonly SemaphoreSlim _slot = new(1, 1);
+    private static readonly EnumerationOptions _files = new()
+    {
+        RecurseSubdirectories = true,
+        AttributesToSkip = FileAttributes.ReparsePoint,
+        IgnoreInaccessible = false
+    };
 
     /// <summary>
     /// Чем занят слот прямо сейчас. Пишется и чистится только под захваченным слотом,
@@ -39,6 +44,9 @@ public sealed class MediaWorkspace : IDisposable
     /// </summary>
     private static volatile string? _busy;
 
+    private readonly FileStream _owner;
+    private readonly long _budgetBytes;
+    private readonly Func<long?> _freeSpace;
     private int _released;
 
     /// <summary>
@@ -46,9 +54,12 @@ public sealed class MediaWorkspace : IDisposable
     /// </summary>
     public static string BusyWith => _busy ?? "другим файлом";
 
-    private MediaWorkspace(string fullPath)
+    private MediaWorkspace(string fullPath, long budgetBytes, Func<long?> freeSpace)
     {
         FullPath = fullPath;
+        _budgetBytes = budgetBytes;
+        _freeSpace = freeSpace;
+        _owner = File.Open(PathFor(OwnerFile), FileMode.CreateNew, FileAccess.Write, FileShare.None);
     }
 
     /// <summary>
@@ -56,20 +67,25 @@ public sealed class MediaWorkspace : IDisposable
     /// </summary>
     public string FullPath { get; }
 
-    public long UsedBytes => DirectorySize(FullPath);
+    internal (long UsedBytes, long RemainingBytes)? Measure()
+    {
+        if (DirectorySize(FullPath) is not { } used || _freeSpace() is not { } free)
+        {
+            return null;
+        }
 
-    /// <summary>
-    /// Корень рабочей области. Внутри — по каталогу на операцию.
-    /// </summary>
-    private static string RootDirectory => AppConfig.MediaSettings.WorkDirectory;
-
-    private static long BudgetBytes => (long)AppConfig.MediaSettings.BudgetMb * 1024 * 1024;
+        return (used, Math.Min(_budgetBytes - used, free - ReserveBytes));
+    }
 
     /// <summary>
     /// Занимает слот и выдаёт чистый каталог. null — слот занят другой операцией.
     /// <paramref name="what"/> — чем заняли слот, это увидит следующий за нами.
     /// </summary>
-    public static async Task<MediaWorkspace?> TryAcquireAsync(TimeSpan wait, string what)
+    public static Task<MediaWorkspace?> TryAcquireAsync(TimeSpan wait, string what) =>
+        TryAcquireAsync(wait, what, AppConfig.MediaSettings.WorkDirectory, (long)AppConfig.MediaSettings.BudgetMb * 1024 * 1024);
+
+    internal static async Task<MediaWorkspace?> TryAcquireAsync(
+        TimeSpan wait, string what, string root, long budgetBytes, Func<long?>? freeSpace = null)
     {
         if (!await _slot.WaitAsync(wait))
         {
@@ -80,12 +96,18 @@ public sealed class MediaWorkspace : IDisposable
 
         try
         {
-            Sweep();
+            var jobs = Directory.CreateDirectory(Path.Combine(Path.GetFullPath(root), JobsDirectory));
 
-            var path = Path.Combine(RootDirectory, Guid.NewGuid().ToString("N"));
+            if (jobs.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                throw new IOException("Служебный каталог медиа не должен быть ссылкой");
+            }
+
+            Sweep(jobs);
+            var path = Path.Combine(jobs.FullName, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
 
-            return new MediaWorkspace(path);
+            return new MediaWorkspace(path, Math.Max(0, budgetBytes), freeSpace ?? (() => FreeSpace(path)));
         }
         catch
         {
@@ -101,19 +123,6 @@ public sealed class MediaWorkspace : IDisposable
     /// в файловую систему не попадает.
     /// </summary>
     public string PathFor(string name) => Path.Combine(FullPath, name);
-
-    /// <summary>
-    /// Влезет ли ещё столько байт: считается и свой бюджет, и настоящее свободное место.
-    /// Жёсткого предела у тома нет, поэтому эта бухгалтерия — единственное, что стоит
-    /// между разогнавшимся качанием и полным диском.
-    /// </summary>
-    public bool HasRoomFor(long bytes)
-    {
-        var budgetRoom = BudgetBytes - UsedBytes;
-        var diskRoom = FreeSpace() - ReserveBytes;
-
-        return bytes <= Math.Min(budgetRoom, diskRoom);
-    }
 
     /// <summary>
     /// Сносит неудачный артефакт: следующий круг пережатия начинается с чистого места.
@@ -141,36 +150,30 @@ public sealed class MediaWorkspace : IDisposable
             return;
         }
 
-        ForceDelete(FullPath);
-        _busy = null;
-        _slot.Release();
+        try
+        {
+            _owner.Dispose();
+            DeleteJob(new DirectoryInfo(FullPath));
+        }
+        finally
+        {
+            _busy = null;
+            _slot.Release();
+        }
     }
 
     #region Internals
 
     /// <summary>
-    /// Контрольная уборка перед началом работы. Слот эксклюзивен, поэтому любой
-    /// подкаталог корня в этот момент — мусор операции, умершей до Dispose.
+    /// Старые каталоги без маркера нельзя отличить от чужих данных.
     /// </summary>
-    private static void Sweep()
+    private static void Sweep(DirectoryInfo jobs)
     {
         try
         {
-            Directory.CreateDirectory(RootDirectory);
-
-            var reclaimed = 0L;
-
-            foreach (var directory in Directory.EnumerateDirectories(RootDirectory))
+            foreach (var directory in jobs.EnumerateDirectories())
             {
-                reclaimed += ForceDelete(directory);
-            }
-
-            if (reclaimed > 0)
-            {
-                BotLogger.Warning(
-                    "Подмёл {Size} мусора от прошлой операции в {Root}",
-                    DiscordLimits.FormatSize(reclaimed),
-                    RootDirectory);
+                DeleteJob(directory);
             }
         }
         catch (Exception ex)
@@ -180,25 +183,44 @@ public sealed class MediaWorkspace : IDisposable
     }
 
     /// <summary>
-    /// Удаляет каталог со всем содержимым и возвращает освобождённый объём.
+    /// Другой процесс удерживает маркер активной операции открытым.
     /// </summary>
-    private static long ForceDelete(string directory)
+    private static void DeleteJob(DirectoryInfo directory)
     {
-        if (!Directory.Exists(directory))
+        if (!Guid.TryParseExact(directory.Name, "N", out _))
         {
-            return 0;
+            return;
         }
 
-        var size = DirectorySize(directory);
+        var marker = new FileInfo(Path.Combine(directory.FullName, OwnerFile));
+
+        try
+        {
+            if (directory.Parent!.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                || !directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                || !marker.Exists || marker.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return;
+            }
+
+            using var lease = marker.Open(FileMode.Open, FileAccess.Read, FileShare.None);
+        }
+        catch (IOException)
+        {
+            return;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return;
+        }
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
             try
             {
-                ClearReadOnly(directory);
-                Directory.Delete(directory, recursive: true);
-
-                return size;
+                ClearReadOnly(directory.FullName);
+                directory.Delete(recursive: true);
+                return;
             }
             catch (IOException) when (attempt == 0)
             {
@@ -207,19 +229,15 @@ public sealed class MediaWorkspace : IDisposable
             }
             catch (Exception ex)
             {
-                BotLogger.Warning("Не удалось убрать каталог {Directory}: {Message}", directory, ex.Message);
-                return 0;
+                BotLogger.Warning("Не удалось удалить каталог операции {Directory}: {Message}", directory.Name, ex.Message);
+                return;
             }
         }
-
-        BotLogger.Warning("Каталог {Directory} не удалился со второй попытки", directory);
-
-        return 0;
     }
 
     private static void ClearReadOnly(string directory)
     {
-        foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        foreach (var path in Directory.EnumerateFiles(directory, "*", _files))
         {
             var attributes = File.GetAttributes(path);
 
@@ -230,22 +248,16 @@ public sealed class MediaWorkspace : IDisposable
         }
     }
 
-    private static long DirectorySize(string directory)
+    private static long? DirectorySize(string directory)
     {
         try
         {
-            if (!Directory.Exists(directory))
-            {
-                return 0;
-            }
-
-            return Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
-                .Sum(path => new FileInfo(path).Length);
+            return new DirectoryInfo(directory).EnumerateFiles("*", _files).Sum(file => file.Length);
         }
         catch (Exception ex)
         {
             BotLogger.Warning("Не удалось посчитать размер каталога {Directory}: {Message}", directory, ex.Message);
-            return 0;
+            return null;
         }
     }
 
@@ -254,28 +266,25 @@ public sealed class MediaWorkspace : IDisposable
     /// длинному совпадающему префиксу: на Linux корень пути /media — это /,
     /// то есть совсем другая файловая система.
     /// </summary>
-    private static long FreeSpace()
+    private static long? FreeSpace(string fullPath)
     {
         try
         {
-            var full = Path.GetFullPath(RootDirectory);
-
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             var mount = DriveInfo.GetDrives()
-                .Where(drive => full.StartsWith(drive.Name, StringComparison.OrdinalIgnoreCase))
+                .Where(drive => fullPath.StartsWith(
+                    Path.EndsInDirectorySeparator(drive.Name) ? drive.Name : drive.Name + Path.DirectorySeparatorChar, comparison))
                 .OrderByDescending(drive => drive.Name.Length)
                 .FirstOrDefault();
 
-            return mount?.AvailableFreeSpace ?? long.MaxValue;
+            return mount?.AvailableFreeSpace;
         }
         catch (Exception ex)
         {
-            // Псевдо-точки монтирования умеют бросать на любой вопрос: тогда
-            // полагаемся на один бюджет
             BotLogger.Warning("Не удалось узнать свободное место: {Message}", ex.Message);
-            return long.MaxValue;
+            return null;
         }
     }
-
 
     #endregion
 }

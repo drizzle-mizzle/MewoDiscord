@@ -30,6 +30,7 @@
     <Content Include="Files\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Update="Files\config.ini;Files\youtube_cookies.txt" CopyToPublishDirectory="Never" />
   </ItemGroup>
 
 </Project>

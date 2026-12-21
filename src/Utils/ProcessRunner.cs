@@ -155,14 +155,13 @@ internal static class ProcessRunner
         {
             await watchdog(stop.Token);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
             return;
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Сторож операции упал: {Message}", ex.Message);
-            return;
+            BotLogger.Warning("Контроль операции прерван, процесс будет остановлен: {Type}", ex.GetType().Name);
         }
 
         await stop.CancelAsync();

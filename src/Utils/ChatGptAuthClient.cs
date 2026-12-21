@@ -80,11 +80,16 @@ public static class ChatGptAuthClient
             return null;
         }
 
-        var start = ParseLoginStartResponse(response.Value.Body);
+        return HandleLoginStart(response.Value.Body);
+    }
+
+    internal static LoginStart? HandleLoginStart(string body)
+    {
+        var start = ParseLoginStartResponse(body);
 
         if (start != null)
         {
-            BotLogger.LogAi(BotLogger.ChatGptThreadKey, "🔐 Начат OAuth-логин Codex, state: {State}", start.State);
+            BotLogger.LogAi(BotLogger.ChatGptThreadKey, "🔐 Начат OAuth-логин Codex");
         }
 
         return start;
@@ -227,14 +232,14 @@ public static class ChatGptAuthClient
 
             if (!response.IsSuccessStatusCode)
             {
-                BotLogger.Error("Management API прокси ошибка {StatusCode}: {Body} (404 — не задан MANAGEMENT_PASSWORD в cliproxy/management.env)", (int)response.StatusCode, responseBody);
+                BotLogger.Error("Ошибка Management API прокси, HTTP {StatusCode}", (int)response.StatusCode);
             }
 
             return ((int)response.StatusCode, responseBody);
         }
         catch (Exception ex)
         {
-            BotLogger.Error("Management API прокси недоступен ({Url}): {Message}", url, ex.Message);
+            BotLogger.Error("Management API прокси недоступен: {ErrorType}", ex.GetType().Name);
             return null;
         }
     }

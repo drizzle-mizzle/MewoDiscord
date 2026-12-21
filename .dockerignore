@@ -8,5 +8,7 @@
 **/.idea
 *.md
 src/Files/config.ini
+src/Files/youtube_cookies.txt
+deploy.ps1
 src/MewoDiscord.DevBot/
 cliproxy/

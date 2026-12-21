@@ -242,35 +242,72 @@ public static class FfmpegRunner
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("ffprobe не смог прочитать файл: {Message}", ex.Message);
+            BotLogger.Warning("Ошибка ffprobe: {Type}", ex.GetType().Name);
             return null;
         }
     }
 
     #region Internals
 
-    private static async Task<MediaResult> ExecuteAsync(
+    internal static async Task<MediaResult> ExecuteAsync(
         MediaWorkspace workspace,
-        IReadOnlyList<string> arguments,
+        List<string> arguments,
         string outputPath,
         string displayName,
-        string format)
+        string format,
+        Func<IReadOnlyList<string>, Func<CancellationToken, Task>, Task<ProcessRunner.ProcessResult>>? run = null)
     {
         try
         {
-            var timeout = TimeSpan.FromMinutes(AppConfig.MediaSettings.EncodeTimeoutMinutes);
-            var result = await ProcessRunner.RunAsync(AppConfig.FfmpegPath, arguments, timeout, workspace.FullPath);
+            if (workspace.Measure()?.RemainingBytes is not { } available)
+            {
+                return new MediaResult(null, null, BotMessages.MediaDiskUnknown());
+            }
+
+            if (available <= 0)
+            {
+                return new MediaResult(null, null, BotMessages.YoutubeNoRoom());
+            }
+
+            arguments.InsertRange(arguments.Count - 1, ["-fs", available.ToString(CultureInfo.InvariantCulture)]);
+            string? diskError = null;
+
+            async Task WatchDiskAsync(CancellationToken token)
+            {
+                while (true)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), token);
+                    var remaining = workspace.Measure()?.RemainingBytes;
+                    if (remaining is null or <= 0)
+                    {
+                        diskError = remaining == null ? BotMessages.MediaDiskUnknown() : BotMessages.YoutubeNoRoom();
+                        return;
+                    }
+                }
+            }
+
+            run ??= (args, watch) => ProcessRunner.RunAsync(
+                AppConfig.FfmpegPath, args, TimeSpan.FromMinutes(AppConfig.MediaSettings.EncodeTimeoutMinutes), workspace.FullPath, watch);
+            var result = await run(arguments, WatchDiskAsync);
+            var output = new FileInfo(outputPath);
+
+            // ffmpeg может завершиться успешно при достижении -fs, оставив неполный файл.
+            var remaining = workspace.Measure()?.RemainingBytes;
+            if (diskError != null || remaining is null or < 0 || (output.Exists && output.Length >= available))
+            {
+                MediaWorkspace.Delete(outputPath);
+                diskError ??= remaining == null ? BotMessages.MediaDiskUnknown() : BotMessages.YoutubeNoRoom();
+                return new MediaResult(null, null, diskError);
+            }
 
             if (!result.Ok)
             {
-                BotLogger.Warning(
-                    "ffmpeg не справился: {Error}",
-                    result.TimedOut ? "процесс не уложился в отведённое время" : result.StandardError.Trim());
-
-                return new MediaResult(null, null, BotMessages.MediaFailed());
+                BotLogger.Warning("Ошибка ffmpeg. Код выхода {ExitCode}, тайм-аут {TimedOut}", result.ExitCode, result.TimedOut);
+                MediaWorkspace.Delete(outputPath);
+                return new MediaResult(null, null, result.TimedOut ? BotMessages.MediaEncodeTimeout() : BotMessages.MediaFailed());
             }
 
-            if (!File.Exists(outputPath))
+            if (!output.Exists || output.Length == 0)
             {
                 return new MediaResult(null, null, BotMessages.MediaFailed());
             }
@@ -279,7 +316,7 @@ public static class FfmpegRunner
         }
         catch (Exception ex)
         {
-            BotLogger.Error("Ошибка обработки медиа: {Message}", ex.Message);
+            BotLogger.Error("Ошибка ffmpeg: {Type}", ex.GetType().Name);
             return new MediaResult(null, null, BotMessages.MediaFailed());
         }
     }

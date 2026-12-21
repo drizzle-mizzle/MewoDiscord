@@ -20,7 +20,7 @@ Discord bot for a small friend server. Built with .NET 10.0 and [Discord.NET](ht
   the channel
 - **Lonely channel rename** — when someone is left alone in a public voice channel, its name is replaced
   with a fixed phrase after 5 seconds and restored as soon as anyone else joins or the channel empties;
-  original names are persisted to disk, so a crash cannot leave a channel stuck with the wrong name
+  the bot saves the original name before renaming the channel and retries if the save fails
 - **Telegram media** — when a message contains a link to a post in a public Telegram channel, the bot
   fetches the post, downloads its video or photos and replies with a blue Components V2 container that
   plays the media inline next to the post caption; files above the server upload limit are linked with a
@@ -79,7 +79,7 @@ API. Their prompts are archived in `src/Files/ai_prompts.legacy.ini`.
    |---|---|---|
    | `BotToken` | yes | Bot token; the bot refuses to start without it |
    | `VoiceStatusChannel` | no | Text channel ID for the voice activity log; `0` disables it for public voice channels (private ones always log into themselves) |
-   | `LogsChannel` | no | Text channel ID for bot logs and the ChatGPT request thread; `0` disables it |
+   | `LogsChannel` | no | Channel ID for command and ChatGPT activity logs. `0` disables logging to Discord |
    | `GeneralChatChannel` | no | Text channel ID that common events are relayed to (conversation start/end in public voice channels); stream start/end stay in the voice activity log; `0` disables it |
    | `LocalTimeZone` | no | IANA time zone used by `/purge by-time` and log timestamps |
    | `YoutubeApiKey` | no | YouTube Data API v3 key for YouTube previews; without it previews on a server IP have no publish date |
@@ -102,6 +102,9 @@ dotnet run
 `config.ini` and `messages.ini` are re-read while the bot is running, so texts, models and prompts can be
 tweaked without a restart. `UseChatGpt` is the exception — it is read once at startup.
 
+ChatGPT logs record activity and message sizes. The bot stores conversation history and images
+in `state/chatgpt_sessions/`. Restrict access to this directory and to older logs.
+
 ## Commands
 
 Everyone can use `/help` and, when ChatGPT is enabled, `/chatgpt new` and `/chatgpt sessions`.
@@ -115,7 +118,7 @@ All other commands require the Administrator permission.
 | `/say` | Post a message as the bot |
 | `/reinstall` | Wipe every registered slash command, including stale ones, and register the current set on this guild |
 | `/chatgpt new` | Start a ChatGPT session pinned to the bot's reply (anyone can use it; refuses until an account is connected) |
-| `/chatgpt sessions` | List sessions with jump links to their latest messages (anyone can use it) |
+| `/chatgpt sessions` | List sessions in this server where you can read the message history |
 | `/chatgpt-auth login` | Sign in to the ChatGPT account through the proxy's OAuth flow |
 | `/chatgpt-auth status` | Show the accounts currently connected to the proxy |
 
@@ -191,14 +194,13 @@ deno is the one yt-dlp discovers on its own, with no `--js-runtimes` flag; 2.3.0
 
 ### The media volume
 
-Downloads and their re-encoded artifacts go to the `mewo-media` volume mounted at `/media`. Everything
-in it is temporary: one job runs at a time, and the workspace is deleted when the job ends — plus swept
-on the way in, so a crash mid-download cannot leave garbage behind.
+The bot runs one media job at a time under `WorkDirectory/.mewo-jobs/`. Docker mounts the
+`mewo-media` volume at `/media`. The bot removes finished jobs and reclaims abandoned jobs
+with an unlocked ownership marker. Older directories without markers are left in place.
 
-**A plain local Docker volume cannot be size-capped.** It is just a directory on the host and will
-happily eat the whole disk, so the 4 GB ceiling is enforced by the bot instead: `BudgetMb`, the download
-watchdog, and a free-space check that keeps a 512 MB reserve. For a kernel-enforced limit, back the
-volume with a loop-mounted image and point `driver_opts` at it:
+`BudgetMb` covers the source and output files for one job. The bot checks disk usage during
+downloads and encoding, aiming to keep 512 MiB free. Writes can exceed the limit between checks.
+For a hard limit, mount a fixed-size filesystem and point `driver_opts` at it.
 
 ```bash
 fallocate -l 4G /srv/mewo-media.img && mkfs.ext4 /srv/mewo-media.img
@@ -223,7 +225,10 @@ docker compose run --rm cliproxy --codex-device-login
 
 ```bash
 cd src
-dotnet publish -p:PublishProfile=FolderProfile
+dotnet publish MewoDiscord.csproj -p:PublishProfile=FolderProfile
 ```
 
-Output: `publish/MewoDiscord/` (single-file, framework-dependent, win-x64).
+The Windows profile writes a framework-dependent executable to `publish/MewoDiscord/`.
+Publish to a clean directory. Older outputs may still contain private files.
+Create `Files/config.ini` from the published `Files/config.example.ini` on the target machine.
+Supply YouTube cookies separately if needed. Local builds still copy private settings to `bin/`.

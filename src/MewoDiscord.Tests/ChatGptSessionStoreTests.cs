@@ -241,7 +241,7 @@ public class ChatGptSessionStoreTests : IDisposable
     }
 
     [Fact]
-    public void Gpt_ОсиротевшиеСостоянияУдаляютсяПриЗагрузке()
+    public void Gpt_ЗагрузкаНеУдаляетФайлыБезЗаписиВИндексе()
     {
         ChatGptSessionStore.Create(1, 2, 100);
 
@@ -250,7 +250,54 @@ public class ChatGptSessionStoreTests : IDisposable
 
         ChatGptSessionStore.Load();
 
-        Assert.False(File.Exists(orphanPath));
+        Assert.True(File.Exists(orphanPath));
+    }
+
+    [Fact]
+    public void Gpt_ПовреждённаяСтрокаНеУдаляетИсториюДажеПослеПерезаписиИндекса()
+    {
+        var valid = ChatGptSessionStore.Create(1, 2, 100);
+        var lost = ChatGptSessionStore.Create(1, 2, 200);
+        var path = Path.Combine(_stateDirectory, "chatgpt_sessions", lost.Id + ".json");
+        var history = File.ReadAllBytes(path);
+        var index = Path.Combine(_stateDirectory, "chatgpt_sessions.txt");
+        var lines = File.ReadAllLines(index);
+        File.WriteAllLines(index, lines.Select(line => line.StartsWith(lost.Id, StringComparison.Ordinal)
+            ? lost.Id + "|broken|2|200|2026-01-01T00:00:00Z"
+            : line));
+
+        ChatGptSessionStore.Load();
+        ChatGptSessionStore.Rebind(Assert.Single(ChatGptSessionStore.All()), 101);
+        ChatGptSessionStore.Load();
+
+        Assert.Equal(valid.Id, Assert.Single(ChatGptSessionStore.All()).Id);
+        Assert.Equal(history, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void Gpt_ПриОшибкеЗаписиИндексаСтараяИсторияСохраняется()
+    {
+        var first = ChatGptSessionStore.Create(1, 2, 1);
+        for (var i = 2; i <= ChatGptSessionStore.MaxSessions; i++)
+        {
+            ChatGptSessionStore.Create(1, 2, (ulong)i);
+        }
+
+        Directory.CreateDirectory(Path.Combine(_stateDirectory, "chatgpt_sessions.txt.tmp"));
+        ChatGptSessionStore.Create(1, 2, 101);
+        ChatGptSessionStore.Load();
+
+        Assert.NotNull(ChatGptSessionStore.FindByMessageId(1));
+        Assert.True(File.Exists(Path.Combine(_stateDirectory, "chatgpt_sessions", first.Id + ".json")));
+    }
+
+    [Fact]
+    public void Gpt_ОтветПривязанКСерверуИКаналу()
+    {
+        var entry = ChatGptSessionStore.Create(1, 2, 100);
+        Assert.Same(entry, ChatGptSessionStore.FindInChannel(1, 2, 100));
+        Assert.Null(ChatGptSessionStore.FindInChannel(1, 3, 100));
+        Assert.Null(ChatGptSessionStore.FindInChannel(4, 2, 100));
     }
 
     [Fact]

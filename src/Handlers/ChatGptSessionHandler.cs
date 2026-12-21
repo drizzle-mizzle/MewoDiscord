@@ -68,13 +68,13 @@ public static partial class ChatGptSessionHandler
             // Упоминание бота здесь не нужно — ответ в закреплённое сообщение однозначен
             var media = MediaSessionStore.FindByAnchor(referencedId.Value);
 
-            if (media != null)
+            if (media?.ChannelId == message.Channel.Id)
             {
                 StartMediaTurn(message, media);
                 return true;
             }
 
-            var anchored = ChatGptSessionStore.FindByMessageId(referencedId.Value);
+            var anchored = ChatGptSessionStore.FindInChannel(guild.Id, message.Channel.Id, referencedId.Value);
 
             if (anchored != null)
             {
@@ -121,7 +121,7 @@ public static partial class ChatGptSessionHandler
 
         var entry = ChatGptSessionStore.FindLastActive(message.Channel.Id);
 
-        if (entry != null)
+        if (entry?.GuildId == guild.Id)
         {
             StartHit(message, entry, quoted);
             return true;
@@ -144,7 +144,7 @@ public static partial class ChatGptSessionHandler
             }
             catch (Exception ex)
             {
-                BotLogger.Error(ex, "Ошибка продолжения медиа-сессии {Anchor}", session.AnchorMessageId);
+                BotLogger.Error("Ошибка продолжения медиа-сессии {Anchor}: {ErrorType}", session.AnchorMessageId, ex.GetType().Name);
             }
         });
     }
@@ -163,7 +163,7 @@ public static partial class ChatGptSessionHandler
             }
             catch (Exception ex)
             {
-                BotLogger.Error(ex, "Ошибка обработки хита в сессию ChatGPT {Id}", entry.Id);
+                BotLogger.Error("Ошибка хода ChatGPT {Id}: {ErrorType}", entry.Id, ex.GetType().Name);
             }
         });
     }
@@ -202,7 +202,7 @@ public static partial class ChatGptSessionHandler
                 return;
             }
 
-            BotLogger.LogAi(BotLogger.ChatGptThreadKey, "Хит в сессию {Id} от {User}", entry.Id, message.Author.Username);
+            BotLogger.LogAi(BotLogger.ChatGptThreadKey, "Сообщение в сессии {Id} от {User}", entry.Id, message.Author.Username);
 
             using var typing = message.Channel.EnterTypingState();
 
@@ -402,7 +402,7 @@ public static partial class ChatGptSessionHandler
             }
             catch (Exception ex)
             {
-                BotLogger.Warning("ChatGPT: не удалось скачать вложение {Url}: {Message}", attachment.Url, ex.Message);
+                BotLogger.Warning("ChatGPT: не удалось скачать вложение {Id}: {ErrorType}", attachment.Id, ex.GetType().Name);
                 notes.Add($"[файл {attachment.Filename} не удалось скачать]");
             }
         }
@@ -428,12 +428,12 @@ public static partial class ChatGptSessionHandler
             }
             catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded)
             {
-                BotLogger.Warning("ChatGPT: картинка по ссылке {Url} больше лимита", url);
+                BotLogger.Warning("ChatGPT: изображение по ссылке превышает лимит");
                 notes.Add("[картинка по ссылке пропущена: превышен лимит размера]");
             }
             catch (Exception ex)
             {
-                BotLogger.Warning("ChatGPT: не удалось скачать картинку из embed'а {Url}: {Message}", url, ex.Message);
+                BotLogger.Warning("ChatGPT: не удалось скачать изображение из карточки: {ErrorType}", ex.GetType().Name);
                 notes.Add("[картинку по ссылке не удалось скачать]");
             }
         }

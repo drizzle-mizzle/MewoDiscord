@@ -257,7 +257,7 @@ internal class Program
 
         if (!result.IsSuccess)
         {
-            BotLogger.Error("Команда не выполнена ({Error}): {Reason}", result.Error?.ToString() ?? "неизвестно", result.ErrorReason ?? string.Empty);
+            BotLogger.Error("Команда не выполнена ({Error}), взаимодействие {Id}", result.Error?.ToString() ?? "неизвестно", interaction.Id);
         }
     }
 
@@ -275,7 +275,7 @@ internal class Program
             }
             catch (Exception ex)
             {
-                BotLogger.Error(ex, "Необработанная ошибка в обработчике: {Message}", ex.Message);
+                BotLogger.Error("Необработанная ошибка в обработчике: {ErrorType}", ex.GetType().Name);
             }
         });
 
@@ -295,7 +295,15 @@ internal class Program
             _ => LogEventLevel.Information
         };
 
-        BotLogger.Write(level, message.Exception, "[{Source}] {Message}", message.Source, message.Message);
+        if (message.Exception != null)
+        {
+            BotLogger.Write(level, null, "[{Source}] {ErrorType}", message.Source, message.Exception.GetType().Name);
+        }
+        else
+        {
+            BotLogger.Write(level, null, "[{Source}] {Message}", message.Source, message.Message);
+        }
+
         return Task.CompletedTask;
     }
 }

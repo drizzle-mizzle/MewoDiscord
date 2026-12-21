@@ -112,7 +112,7 @@ public static class SocialMediaHttp
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось скачать медиа {Url}: {Message}", url, ex.Message);
+            BotLogger.Warning("Не удалось скачать медиа: {ErrorType}", ex.GetType().Name);
             return null;
         }
     }
@@ -138,7 +138,7 @@ public static class SocialMediaHttp
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось узнать размер {Url}: {Message}", url, ex.Message);
+            BotLogger.Warning("Не удалось узнать размер: {ErrorType}", ex.GetType().Name);
             return null;
         }
     }
@@ -154,13 +154,13 @@ public static class SocialMediaHttp
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
-            LogUnsafe(url, "адрес не разбирается");
+            LogUnsafe("адрес не разбирается");
             return false;
         }
 
         if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
         {
-            LogUnsafe(url, "схема не http(s)");
+            LogUnsafe("схема не http(s)");
             return false;
         }
 
@@ -170,7 +170,7 @@ public static class SocialMediaHttp
         // публичных адресов такого вида не бывает
         if (!host.Contains('.') && !host.Contains(':'))
         {
-            LogUnsafe(url, "внутреннее имя хоста");
+            LogUnsafe("внутреннее имя хоста");
             return false;
         }
 
@@ -178,21 +178,21 @@ public static class SocialMediaHttp
             || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase)
             || host.EndsWith(".localdomain", StringComparison.OrdinalIgnoreCase))
         {
-            LogUnsafe(url, "внутренний домен");
+            LogUnsafe("внутренний домен");
             return false;
         }
 
         if (IPAddress.TryParse(host, out var address) && IsPrivate(address))
         {
-            LogUnsafe(url, "приватный адрес");
+            LogUnsafe("приватный адрес");
             return false;
         }
 
         return true;
     }
 
-    private static void LogUnsafe(string url, string reason) =>
-        BotLogger.Warning("Адрес {Url} не годится для скачивания: {Reason}", url, reason);
+    private static void LogUnsafe(string reason) =>
+        BotLogger.Warning("Загрузка запрещена: {Reason}", reason);
 
     /// <summary>
     /// Адрес своей же сети: loopback, приватные диапазоны и link-local (там же живут

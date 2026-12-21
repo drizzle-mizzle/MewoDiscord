@@ -47,12 +47,12 @@ public static class ChannelRenameWatcher
 
     private static readonly ConcurrentDictionary<ulong, Watcher> _watchers = new();
 
-    private enum ReconcileResult
+    internal enum ReconcileResult
     {
         /// <summary>Имя соответствует составу канала, делать нечего.</summary>
         Settled,
 
-        /// <summary>Discord отказал (лимит/таймаут) — повторить после кулдауна.</summary>
+        /// <summary>Повторить после задержки при ошибке записи, лимите или таймауте.</summary>
         Retry,
 
         /// <summary>Канал больше не существует, актор не нужен.</summary>
@@ -249,14 +249,8 @@ public static class ChannelRenameWatcher
                     return ReconcileResult.Settled;
                 }
 
-                // Имя в БД ДО обращения к Discord: краш между записью и переименованием
-                // оставит лишь безобидную запись, обратный порядок терял бы имя навсегда
-                if (originalName == null)
-                {
-                    ChannelNameStore.Remember(channelId, channel.Name);
-                }
-
-                return await RenameAsync(channel, AloneChannelName, forgetOnSuccess: false);
+                return await RenameToAloneAsync(channelId, channel.Name,
+                    () => RenameAsync(channel, AloneChannelName, forgetOnSuccess: false));
 
             case RenameDecision.ToOriginal:
                 return await RenameAsync(channel, originalName!, forgetOnSuccess: true);
@@ -268,6 +262,17 @@ public static class ChannelRenameWatcher
             default:
                 return ReconcileResult.Settled;
         }
+    }
+
+    internal static Task<ReconcileResult> RenameToAloneAsync(
+        ulong channelId, string name, Func<Task<ReconcileResult>> rename)
+    {
+        if (ChannelNameStore.GetOriginalName(channelId) == null && !ChannelNameStore.Remember(channelId, name))
+        {
+            return Task.FromResult(ReconcileResult.Retry);
+        }
+
+        return rename();
     }
 
     /// <summary>
@@ -302,12 +307,7 @@ public static class ChannelRenameWatcher
         {
             BotLogger.Error("Не удалось переименовать канал {Channel}: {Message}", oldName, ex.Message);
 
-            if (!forgetOnSuccess)
-            {
-                // Намерение «в одинокое» не сбылось — откатываем запись
-                ChannelNameStore.Forget(channel.Id);
-            }
-
+            // Discord мог применить изменение до обрыва связи. Сверим имя при следующем событии.
             return ReconcileResult.Settled;
         }
 

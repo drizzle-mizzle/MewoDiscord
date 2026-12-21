@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-
 namespace MewoDiscord.Helpers;
 
 /// <summary>
@@ -10,7 +8,8 @@ namespace MewoDiscord.Helpers;
 /// </summary>
 public static class ChannelNameStore
 {
-    private static readonly ConcurrentDictionary<ulong, string> _names = new();
+    // Читатели видят только последнюю успешно сохранённую версию.
+    private static volatile Dictionary<ulong, string> _names = [];
     private static readonly Lock _fileLock = new();
 
     private static string FilePath => Path.Combine(AppConfig.StateDirectory, "voice_channels.txt");
@@ -22,12 +21,13 @@ public static class ChannelNameStore
     {
         try
         {
-            _names.Clear();
-
             if (!File.Exists(FilePath))
             {
+                _names = [];
                 return;
             }
+
+            var names = new Dictionary<ulong, string>();
 
             foreach (var line in File.ReadAllLines(FilePath))
             {
@@ -49,11 +49,12 @@ public static class ChannelNameStore
 
                 if (name.Length > 0)
                 {
-                    _names[channelId] = name;
+                    names[channelId] = name;
                 }
             }
 
-            BotLogger.Information("БД имён каналов загружена ({Count} записей)", _names.Count);
+            _names = names;
+            BotLogger.Information("БД имён каналов загружена ({Count} записей)", names.Count);
         }
         catch (Exception ex)
         {
@@ -70,10 +71,13 @@ public static class ChannelNameStore
     /// <summary>
     /// Запоминает исходное имя канала перед переименованием.
     /// </summary>
-    public static void Remember(ulong channelId, string originalName)
+    public static bool Remember(ulong channelId, string originalName)
     {
-        _names[channelId] = originalName;
-        Save();
+        lock (_fileLock)
+        {
+            var names = new Dictionary<ulong, string>(_names) { [channelId] = originalName };
+            return Save(names);
+        }
     }
 
     /// <summary>
@@ -81,9 +85,14 @@ public static class ChannelNameStore
     /// </summary>
     public static void Forget(ulong channelId)
     {
-        if (_names.TryRemove(channelId, out _))
+        lock (_fileLock)
         {
-            Save();
+            var names = new Dictionary<ulong, string>(_names);
+
+            if (names.Remove(channelId))
+            {
+                Save(names);
+            }
         }
     }
 
@@ -93,11 +102,16 @@ public static class ChannelNameStore
     public static IReadOnlyCollection<(ulong ChannelId, string OriginalName)> All() =>
         _names.Select(pair => (pair.Key, pair.Value)).ToList();
 
-    private static void Save()
+    private static bool Save(Dictionary<ulong, string> names)
     {
-        lock (_fileLock)
+        var lines = names.Select(pair => $"{pair.Key}: {pair.Value}");
+
+        if (!StateFiles.WriteAtomic(FilePath, lines, "БД имён каналов"))
         {
-            StateFiles.WriteAtomic(FilePath, _names.Select(pair => $"{pair.Key}: {pair.Value}"), "БД имён каналов");
+            return false;
         }
+
+        _names = names;
+        return true;
     }
 }

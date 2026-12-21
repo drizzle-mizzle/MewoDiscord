@@ -1,15 +1,14 @@
 ﻿using Discord;
 using Discord.Interactions;
+using Discord.Rest;
+using Discord.WebSocket;
 using MewoDiscord.Helpers;
 using MewoDiscord.Utils;
 
 namespace MewoDiscord.Commands;
 
 /// <summary>
-/// Сессии ChatGPT — доступны всем участникам сервера (без DefaultMemberPermissions).
-/// /chatgpt new закрепляет сессию за ответным сообщением: реплай на него — хит в сессию.
-/// Тип сессии не задаётся: модель сама решает, ответить текстом или нарисовать картинку.
-/// /chatgpt sessions — список сессий со ссылками на их последние сообщения.
+/// Сессия привязана к последнему ответу бота в канале.
 /// </summary>
 [Group("chatgpt", "Сессии ChatGPT")]
 public class ChatGptSessionCommands : InteractionModuleBase<SocketInteractionContext>
@@ -47,21 +46,32 @@ public class ChatGptSessionCommands : InteractionModuleBase<SocketInteractionCon
     [SlashCommand("sessions", "Список сессий ChatGPT")]
     public async Task Sessions()
     {
-        var all = ChatGptSessionStore.All();
-
-        BotLogger.LogCommand("/chatgpt sessions — {User}: сессий {Count}", Context.User.Username, all.Count);
-
-        if (all.Count == 0)
+        if (Context.Guild is not { } guild || Context.User is not IGuildUser viewer || viewer.GuildId != guild.Id)
         {
-            await RespondAsync(embed: BotEmbeds.Info(BotMessages.ChatGptSessionsEmpty()), ephemeral: true);
+            await RespondAsync(embed: BotEmbeds.Error(BotMessages.ChatGptGuildOnly()), ephemeral: true);
+            return;
+        }
+
+        await DeferAsync(ephemeral: true);
+        var visible = await ChatGptSessionVisibility.FilterAsync(
+            ChatGptSessionStore.All(),
+            guild.Id,
+            channelId => ResolveAccess(guild, viewer, channelId),
+            channelId => IsPrivateThreadMemberAsync(channelId, viewer));
+
+        BotLogger.LogCommand("/chatgpt sessions — {User}: доступно сессий {Count}", Context.User.Username, visible.Count);
+
+        if (visible.Count == 0)
+        {
+            await FollowupAsync(embed: BotEmbeds.Info(BotMessages.ChatGptSessionsEmpty()), ephemeral: true);
             return;
         }
 
         var lines = new List<string>();
 
-        for (var i = 0; i < all.Count; i++)
+        for (var i = 0; i < visible.Count; i++)
         {
-            var entry = all[i];
+            var entry = visible[i];
             var link = $"https://discord.com/channels/{entry.GuildId}/{entry.ChannelId}/{entry.LastMessageId}";
 
             // <t:unix:R> — «минуту назад» силами самого клиента, в его часовом поясе
@@ -81,6 +91,41 @@ public class ChatGptSessionCommands : InteractionModuleBase<SocketInteractionCon
             .WithDescription(string.Join('\n', lines))
             .Build();
 
-        await RespondAsync(embed: embed, ephemeral: true);
+        await FollowupAsync(embed: embed, ephemeral: true);
+    }
+
+    private static ChatGptSessionVisibility.ChannelAccess? ResolveAccess(SocketGuild guild, IGuildUser viewer, ulong channelId)
+    {
+        var channel = guild.GetChannel(channelId);
+
+        if (channel is not IMessageChannel || !guild.IsConnected || viewer.RoleIds.Any(id => guild.GetRole(id) == null))
+        {
+            return null;
+        }
+
+        if (channel is SocketThreadChannel thread)
+        {
+            // Права на чтение тред наследует от родительского канала.
+            if (thread.ParentChannel is not { } parent || guild.GetChannel(parent.Id) is not { } currentParent)
+            {
+                return null;
+            }
+
+            return new ChatGptSessionVisibility.ChannelAccess(viewer.GetPermissions(currentParent), thread.Type);
+        }
+
+        return new ChatGptSessionVisibility.ChannelAccess(viewer.GetPermissions(channel), IsVoice: channel is IVoiceChannel);
+    }
+
+    private async Task<bool> IsPrivateThreadMemberAsync(ulong channelId, IGuildUser viewer)
+    {
+        // Без GuildMembers локальный кэш не гарантирует актуальность состава треда.
+        if (await Context.Client.Rest.GetChannelAsync(channelId) is not RestThreadChannel thread ||
+            thread.GuildId != viewer.GuildId || thread.Type != ThreadType.PrivateThread)
+        {
+            return false;
+        }
+
+        return (await thread.GetUserAsync(viewer.Id))?.Id == viewer.Id;
     }
 }

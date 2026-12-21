@@ -85,8 +85,7 @@ public static class AppConfig
         }
 
         /// <summary>
-        /// Потолок на рабочий каталог, МБ: исходник плюс артефакты пережатия.
-        /// У обычного тома Docker размера нет, поэтому потолок держит сам бот.
+        /// Бюджет одной операции в МиБ, включая исходник и временные файлы.
         /// </summary>
         public int BudgetMb => GetInt(SectionName, nameof(BudgetMb), 3800);
 

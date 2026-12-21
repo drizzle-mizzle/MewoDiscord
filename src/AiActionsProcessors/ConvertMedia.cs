@@ -175,8 +175,19 @@ public static class ConvertMedia
         }
 
         var inputPath = workspace.PathFor("source" + Path.GetExtension(source.FileName));
+        if (workspace.Measure()?.RemainingBytes is not { } available)
+        {
+            await ReplyAsync(message, BotEmbeds.Warning(BotMessages.MediaDiskUnknown()));
+            return;
+        }
 
-        if (!await DownloadAsync(source.Url, inputPath, limit))
+        if (available <= 0 || source.Size > available)
+        {
+            await ReplyAsync(message, BotEmbeds.Warning(BotMessages.YoutubeNoRoom()));
+            return;
+        }
+
+        if (!await DownloadAsync(source.Url, inputPath, Math.Min(limit, available)))
         {
             await ReplyAsync(message, BotEmbeds.Error(BotMessages.MediaFailed()));
             return;
@@ -262,7 +273,8 @@ public static class ConvertMedia
             // тогда «а теперь добавь усики» после механической правки продолжит
             // тот же разговор, а не начнёт с чистого листа
             if (previousAnchorId != null
-                && ChatGptSessionStore.FindByMessageId(previousAnchorId.Value) is { } chat)
+                && message.Channel is SocketGuildChannel channel
+                && ChatGptSessionStore.FindInChannel(channel.Guild.Id, channel.Id, previousAnchorId.Value) is { } chat)
             {
                 ChatGptSessionStore.Rebind(chat, sent.Id);
             }
@@ -357,16 +369,12 @@ public static class ConvertMedia
 
         var anchorId = previousAnchorId ?? message.Id;
 
-        var entry = ChatGptSessionStore.FindByMessageId(anchorId)
+        var entry = ChatGptSessionStore.FindInChannel(guild.Id, message.Channel.Id, anchorId)
             ?? ChatGptSessionStore.Create(guild.Id, message.Channel.Id, anchorId);
 
         var author = DiscordMentions.DisplayNameOf(message.Author);
 
-        BotLogger.LogAi(
-            BotLogger.ChatGptThreadKey,
-            "🎨 Просьба не механическая — отдаю модели в сессию {Id}: {Text}",
-            entry.Id,
-            text);
+        BotLogger.LogAi(BotLogger.ChatGptThreadKey, "🎨 Правка изображения в сессии {Id}", entry.Id);
 
         await entry.Lock.WaitAsync();
 
@@ -436,8 +444,6 @@ public static class ConvertMedia
             + $"Исходный файл: {fileName}, {info.Width}x{info.Height}, "
             + $"длительность {info.DurationSeconds.ToString("0.#", CultureInfo.InvariantCulture)} с.\n\n"
             + $"Просьба пользователя:\n\"\"\"\n{text}\n\"\"\"");
-
-        BotLogger.LogAi(BotLogger.ChatGptThreadKey, "🎬 План операции над {File}: {Plan}", fileName, answer);
 
         return string.IsNullOrWhiteSpace(answer)
             ? (null, false)
@@ -526,7 +532,7 @@ public static class ConvertMedia
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось скачать файл {Url}: {Message}", url, ex.Message);
+            BotLogger.Warning("Не удалось скачать файл: {ErrorType}", ex.GetType().Name);
             return false;
         }
     }

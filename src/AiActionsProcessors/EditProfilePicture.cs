@@ -91,7 +91,7 @@ public static class EditProfilePicture
 
         var entry = ChatGptSessionStore.Create(guild.Id, message.Channel.Id, card.Id);
 
-        BotLogger.LogAi(BotLogger.ChatGptThreadKey, "🖼️ Правка аватарки {User} в новой сессии {Id}: {Request}", target.Username, entry.Id, formalized);
+        BotLogger.LogAi(BotLogger.ChatGptThreadKey, "🖼️ Правка аватарки {User} в новой сессии {Id}", target.Username, entry.Id);
 
         await entry.Lock.WaitAsync();
 
@@ -160,7 +160,7 @@ public static class EditProfilePicture
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось скачать аватарку {Url}: {Message}", url, ex.Message);
+            BotLogger.Warning("Не удалось скачать аватарку: {ErrorType}", ex.GetType().Name);
             return null;
         }
     }

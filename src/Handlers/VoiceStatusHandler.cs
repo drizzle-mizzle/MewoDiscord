@@ -613,21 +613,39 @@ public static class VoiceStatusHandler
         watch.Timer?.Change(_aloneAnswerDelay, Timeout.InfiniteTimeSpan);
     }
 
-    /// <summary>
-    /// Отключение от голосового канала за неответ. Об исключении журнал пишет после
-    /// удавшегося отключения: не вышло (нет права «Перемещать участников») — не было
-    /// и исключения.
-    /// </summary>
-    private static async Task DisconnectAloneAsync(ulong channelId, SocketGuildUser user)
+    private static Task DisconnectAloneAsync(ulong channelId, SocketGuildUser user)
     {
-        await DropAloneWatchAsync(channelId);
+        var channel = user.VoiceChannel;
+        return DisconnectAloneAsync(channelId, channel?.Id, channel?.ConnectedUsers.Count ?? 0,
+            () => user.ModifyAsync(properties => properties.Channel = null,
+                new RequestOptions { RetryMode = RetryMode.AlwaysFail }),
+            async () =>
+            {
+                await JournalAsync(channelId, BotMessages.VoiceAloneNoAnswer(user.Mention));
+                await JournalAsync(channelId, BotMessages.VoiceUserKicked(user.Guild.CurrentUser.Mention, user.Mention));
+            },
+            () => DropAloneWatchAsync(channelId));
+    }
 
-        await JournalAsync(channelId, BotMessages.VoiceAloneNoAnswer(user.Mention));
+    internal static async Task DisconnectAloneAsync(
+        ulong watchedChannelId, ulong? userChannelId, int usersCount,
+        Func<Task> disconnect, Func<Task> journal, Func<Task> cleanup)
+    {
+        try
+        {
+            // Discord отключает участника от текущего канала. Не ждём журнал и кнопку до запроса.
+            if (userChannelId != watchedChannelId || usersCount != 1)
+            {
+                return;
+            }
 
-        await user.ModifyAsync(properties => properties.Channel = null);
-
-        await JournalAsync(channelId,
-            BotMessages.VoiceUserKicked(user.Guild.CurrentUser.Mention, user.Mention));
+            await disconnect();
+            await journal();
+        }
+        finally
+        {
+            await cleanup();
+        }
     }
 
     /// <summary>
