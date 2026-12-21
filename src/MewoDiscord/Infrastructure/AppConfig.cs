@@ -49,6 +49,12 @@ public static class AppConfig
 
         public int MaxSourceMiB => GetInt(SectionName, nameof(MaxSourceMiB), GetInt(SectionName, "MaxSourceMb", 2048));
 
+        public bool AnalyzeVideo => GetBool(SectionName, nameof(AnalyzeVideo), true);
+
+        public bool AnalyzeSounds => GetBool(SectionName, nameof(AnalyzeSounds), true);
+
+        public string AudioModelsDirectory => Get(SectionName, nameof(AudioModelsDirectory), Path.Combine(AppContext.BaseDirectory, "models"));
+
         public int MaxDurationMinutes => GetInt(SectionName, nameof(MaxDurationMinutes), 60);
 
         public int DownloadTimeoutMinutes => GetInt(SectionName, nameof(DownloadTimeoutMinutes), 30);
@@ -77,6 +83,8 @@ public static class AppConfig
         public int MaxTokens => GetInt(SectionName, "MaxTokens", 2048);
 
         public bool UseWebSearch => GetBool(SectionName, nameof(UseWebSearch), false);
+
+        public bool UseVideoTool => GetBool(SectionName, nameof(UseVideoTool), true);
 
         public string ReasoningEffort => Get(SectionName, nameof(ReasoningEffort), "high");
 

@@ -19,6 +19,12 @@ RUN curl -fsSL -o /tmp/deno.zip \
     && rm /tmp/deno.zip \
     && chmod 0755 /usr/local/bin/deno
 
+FROM build AS audio-models
+WORKDIR /models
+COPY scripts/audio-models.sh ./
+RUN sh audio-models.sh . && rm audio-models.sh
+
+FROM build AS publish
 COPY src/Directory.Build.props ./
 COPY src/MewoDiscord/MewoDiscord.csproj MewoDiscord/
 RUN dotnet restore MewoDiscord/MewoDiscord.csproj
@@ -32,7 +38,7 @@ FROM mcr.microsoft.com/dotnet/runtime:10.0
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /usr/local/bin/yt-dlp /usr/local/bin/yt-dlp
@@ -43,6 +49,12 @@ RUN deno --version && yt-dlp --version
 
 RUN mkdir -p /media
 
-COPY --from=build /app ./
+COPY --from=audio-models /models ./models
+COPY --from=publish /app ./
+
+# Проверяем загрузку обеих нативных библиотек без подключения к Discord.
+RUN ffmpeg -v error -f lavfi -i "sine=f=500:duration=2" -ar 16000 -f f32le /tmp/tone.raw \
+    && dotnet MewoDiscord.dll --analyze-audio /tmp/tone.raw /app/models on | grep -q "no speech detected, sound events estimated" \
+    && rm /tmp/tone.raw
 
 ENTRYPOINT ["dotnet", "MewoDiscord.dll"]

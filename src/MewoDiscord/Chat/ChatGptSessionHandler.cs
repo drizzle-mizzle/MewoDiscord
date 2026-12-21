@@ -26,7 +26,8 @@ public static partial class ChatGptSessionHandler
         string Text,
         IReadOnlyList<ChatGptClient.InputFile> Files,
         ChatGptClient.ChatContext Context,
-        IReadOnlyDictionary<string, ulong> Mentionable);
+        IReadOnlyDictionary<string, ulong> Mentionable,
+        VideoTurn? Videos = null);
 
     public static async Task<bool> TryHandleAsync(SocketUserMessage message)
     {
@@ -144,14 +145,18 @@ public static partial class ChatGptSessionHandler
             var text = DiscordMentions.Humanize(current.Text, message, guild);
             List<ChatGptClient.InputFile> files = [];
             var budget = new ChatInputBudget();
-            await DownloadMediaAsync(message, budget, files, isQuoted: false);
+            using var typing = message.Channel.EnterTypingState();
+            var videos = new VideoTurn(message.Channel, quoted == null ? entry.Runtime.Videos : null);
+            await DownloadMediaAsync(message, budget, files, videos, isQuoted: false);
 
             if (quoted != null)
             {
-                await DownloadMediaAsync(quoted, budget, files, isQuoted: true);
+                await DownloadMediaAsync(quoted, budget, files, videos, isQuoted: true);
             }
 
-            if (text.Length == 0 && files.Count == 0 && current.Posts.Count == 0)
+            await videos.PrepareAsync(text, files, budget);
+
+            if (text.Length == 0 && files.Count == 0 && current.Posts.Count == 0 && videos.Summary.Length == 0)
             {
                 await ReplyAsync(message.Channel, message.Id, BotEmbeds.Warning(BotMessages.ChatGptEmptyPrompt()));
                 return;
@@ -159,9 +164,8 @@ public static partial class ChatGptSessionHandler
 
             BotLogger.LogAi(BotLogger.ChatGptThreadKey, "Сообщение в сессии {Id} от {User}", entry.Id, message.Author.Username);
 
-            using var typing = message.Channel.EnterTypingState();
-
-            await RunTurnAsync(message.Channel, message.Id, entry, BuildRequest(message, guild, quoted, replyToAssistant, current.Posts, text, files));
+            var request = BuildRequest(message, guild, quoted, replyToAssistant, current.Posts, text, files);
+            await RunTurnAsync(message.Channel, message.Id, entry, request with { Videos = videos });
         }
         finally
         {
@@ -231,8 +235,20 @@ public static partial class ChatGptSessionHandler
         ChatGptSessionStore.SessionEntry entry,
         TurnRequest request)
     {
-        var turn = ChatGptClient.PrepareUserTurn(request.Text, request.Files, request.Context);
-        var reply = await ChatGptClient.RequestAsync(entry.Runtime, turn, request.Context.BotName);
+        var text = string.IsNullOrEmpty(request.Videos?.Summary) ? request.Text : request.Videos.Summary + "\n" + request.Text;
+        var turn = ChatGptClient.PrepareUserTurn(text, request.Files, request.Context);
+        if (request.Videos?.Summary.Length > 0)
+        {
+            turn = turn with { AllowCarryImage = false };
+        }
+
+        var reply = await ChatGptClient.RequestAsync(entry.Runtime, turn, request.Context.BotName, request.Videos);
+        if (request.Videos?.Inspection != null)
+        {
+            turn = ChatGptClient.WithInspection(turn, request.Videos.Inspection);
+        }
+
+        turn = turn with { VideoUpdate = request.Videos?.Current };
 
         if (reply.Text.Length == 0 && reply.Images.Count == 0)
         {
@@ -348,11 +364,14 @@ public static partial class ChatGptSessionHandler
     }
 
     private static async Task DownloadMediaAsync(
-        IMessage message, ChatInputBudget budget, List<ChatGptClient.InputFile> files, bool isQuoted)
+        IMessage message, ChatInputBudget budget, List<ChatGptClient.InputFile> files, VideoTurn videos, bool isQuoted)
     {
         foreach (var item in message.Attachments)
         {
-            await DownloadAsync(item.Url, item.Filename, item.ContentType, item.Size);
+            if (!videos.Register(message.Id, item, isQuoted))
+            {
+                await DownloadAsync(item.Url, item.Filename, item.ContentType, item.Size, item);
+            }
         }
 
         foreach (var video in message.Embeds.Select(embed => embed.Video?.Url).OfType<string>().Distinct())
@@ -369,7 +388,7 @@ public static partial class ChatGptSessionHandler
             await DownloadAsync(url, DiscordLimits.FileNameFromUrl(url, "image.png"), null, null);
         }
 
-        async Task DownloadAsync(string url, string name, string? mime, long? size)
+        async Task DownloadAsync(string url, string name, string? mime, long? size, IAttachment? attachment = null)
         {
             var file = new ChatGptClient.InputFile(name, [], mime, isQuoted);
             if (ChatGptClient.IsVideo(file))
@@ -393,6 +412,11 @@ public static partial class ChatGptSessionHandler
                 response.EnsureSuccessStatusCode();
                 await response.Content.LoadIntoBufferAsync(available, timeout.Token);
                 var content = await response.Content.ReadAsByteArrayAsync(timeout.Token);
+                if (attachment != null && VideoTurn.IsAnimation(content) && videos.Register(message.Id, attachment, isQuoted, content))
+                {
+                    return;
+                }
+
                 file = file with { Content = content, MimeType = mime ?? response.Content.Headers.ContentType?.MediaType };
                 if (budget.TryAdd(content.Length, ChatGptClient.ResolveImageMime(file) != null))
                 {

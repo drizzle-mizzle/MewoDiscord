@@ -1,6 +1,7 @@
 using MewoDiscord.Chat;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
+using MewoDiscord.Media.Analysis;
 
 namespace MewoDiscord.Tests.Chat;
 
@@ -37,6 +38,24 @@ public class ChatGptSessionStoreTests : IDisposable
         }
 
         GC.SuppressFinalize(this);
+    }
+
+    [Fact]
+    public void Видео_ПослеПерезапускаСохраненыIDДиапазонИРечь()
+    {
+        var entry = ChatGptSessionStore.Create(1, 2, 100);
+        var window = new VideoWindow(22, 33);
+        var audio = new AudioAnalysis("transcribed", [new(24, 26, "Привет")]);
+        entry.Runtime.Videos = new VideoContext([new(88, 55, "cat.mp4", true, 60, 640, 360, window, window, audio)]);
+        ChatGptSessionStore.Rebind(entry, 200);
+        ChatGptSessionStore.Load();
+        Assert.Null(ChatGptSessionStore.FindInChannel(1, 3, 200));
+        var loaded = ChatGptSessionStore.FindInChannel(1, 2, 200);
+        var source = Assert.Single(loaded!.Runtime.Videos!.Sources);
+        Assert.Equal(88UL, source.MessageId);
+        Assert.Equal(55UL, source.AttachmentId);
+        Assert.Equal(window, source.Last);
+        Assert.Equal("Привет", Assert.Single(source.Audio!.Cues).Text);
     }
 
     [Fact]

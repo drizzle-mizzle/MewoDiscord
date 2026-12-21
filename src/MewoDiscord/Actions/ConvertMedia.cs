@@ -8,13 +8,12 @@ using MewoDiscord.Chat.Proxy;
 using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
 using MewoDiscord.Media;
+using MewoDiscord.Media.Analysis;
 
 namespace MewoDiscord.Actions;
 
 public static class ConvertMedia
 {
-    private const int DownloadTimeoutSeconds = 120;
-
     private const long MaxModelImageBytes = 8 * 1024 * 1024;
 
     private const int MaxModelImageSide = 1536;
@@ -60,11 +59,6 @@ public static class ConvertMedia
         Слова вроде «ещё», «сильнее», «чуть больше» считай от того, что получилось
         по применённому плану: проценты бери от его размеров, а не от исходных.
         """;
-
-    private static readonly HttpClient _http = new()
-    {
-        Timeout = TimeSpan.FromSeconds(DownloadTimeoutSeconds)
-    };
 
     public static async Task RunAsync(CustomAiActionContext context)
     {
@@ -138,7 +132,7 @@ public static class ConvertMedia
         }
 
         var path = workspace.PathFor(stem + Path.GetExtension(source.FileName));
-        if (!await DownloadAsync(source.Url, path, Math.Min(limit, available)))
+        if (!await MediaDownload.DownloadAsync(source.Url, path, Math.Min(limit, available)))
         {
             return (null, BotMessages.MediaFailed());
         }
@@ -432,49 +426,6 @@ public static class ConvertMedia
 
     private static long UploadLimit(SocketUserMessage message) =>
         (long)DiscordLimits.UploadLimit(message, FfmpegRunner.MaxInputBytes);
-
-    private static async Task<bool> DownloadAsync(string url, string path, long maxBytes)
-    {
-        try
-        {
-            // С ResponseHeadersRead тайм-аут HttpClient не охватывает чтение тела ответа.
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(DownloadTimeoutSeconds));
-
-            using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-            response.EnsureSuccessStatusCode();
-
-            if (response.Content.Headers.ContentLength > maxBytes)
-            {
-                return false;
-            }
-
-            await using var source = await response.Content.ReadAsStreamAsync(cts.Token);
-            await using var target = File.Create(path);
-
-            var buffer = new byte[81920];
-            var total = 0L;
-            int read;
-
-            while ((read = await source.ReadAsync(buffer, cts.Token)) > 0)
-            {
-                total += read;
-
-                if (total > maxBytes)
-                {
-                    return false;
-                }
-
-                await target.WriteAsync(buffer.AsMemory(0, read));
-            }
-
-            return total > 0;
-        }
-        catch (Exception ex)
-        {
-            BotLogger.Warning("Не удалось скачать файл: {ErrorType}", ex.GetType().Name);
-            return false;
-        }
-    }
 
     private static async Task ReplyAsync(SocketUserMessage message, Embed embed) =>
         await MediaReply.SendEmbedAsync(message, embed);

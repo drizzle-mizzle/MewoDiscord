@@ -10,7 +10,7 @@ services:
       - bot-logs:/app/logs
       - bot-state:/app/state
       # Рабочий том yt-dlp и ffmpeg: исходник плюс артефакты пережатия.
-      # Всё, что сюда попало, удаляется по завершении операции
+      # Исходники видео для чата остаются в кэше до 15 минут.
       - mewo-media:/media
 
   # OpenAI-совместимый прокси к подписке ChatGPT Plus (Codex OAuth).

@@ -73,11 +73,30 @@ optionally, `InstantModel` to models available through your proxy.
 - Reply to the bot's latest message to continue a conversation or edit a file again.
 - In an active chat, mention the bot in a reply to ask about a message, its embeds or its images.
   X and Telegram cards include the visible caption, original author and source link when available.
-  The chat distinguishes your files from quoted files. Videos are listed by name only.
+  The chat distinguishes your files from quoted files.
 - On X cards, use 🌐 to translate the caption, 🖼️ to translate image text and 🔄 to switch versions.
 - Attach a file and mention the bot, for example `@бот обрежь справа 10%`.
 - Add a YouTube link to `@бот скачай с 1:00 до 1:30`. Some streams require a full download.
 - Try `@бот добавь @другу шляпу` to edit a profile picture.
+
+### Video and audio
+
+Attach a video or reply to a Discord attachment, including an X or Telegram card.
+Ask `Что происходит?`, then reply to the latest answer with `Посмотри с 22 по 33 секунду`,
+`На 1:24 справа сверху` or `А на втором видео?`. Mewo samples up to 12 frames per sheet.
+Brief events can be missed. For clips longer than three minutes, specify a shorter interval.
+
+Mewo analyzes up to two attachments per message, each up to 100 MiB. It sends sampled images,
+local speech transcripts and estimated sound events to the chat model. Original files stay
+in a local 512 MiB cache for about 15 minutes. Follow-ups require the Discord attachment
+to remain accessible. External video embeds only provide metadata or a preview.
+
+Docker includes FFmpeg, Whisper base, Silero VAD and YAMNet. For a local install, use FFmpeg
+with `drawtext` and `tile`, and run `sh scripts/audio-models.sh /path/to/models`. Set
+`AudioModelsDirectory` in `[MEDIA]` to that directory. Without models, frames still work.
+Set `AnalyzeSounds: false` to disable sound classification or `AnalyzeVideo: false` to disable
+video analysis. `UseVideoTool: false` under `[CHATGPT_SETTINGS]` disables the model's optional
+extra inspection. Explicit time requests still work.
 
 ## Commands
 

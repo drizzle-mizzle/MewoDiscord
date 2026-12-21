@@ -5,6 +5,7 @@ using MewoDiscord.Media;
 
 namespace MewoDiscord.Tests.Media;
 
+[Collection("media-workspace")]
 [Trait("Category", "Offline")]
 public sealed class MediaWorkspaceTests : IDisposable
 {

@@ -1,4 +1,5 @@
 using MewoDiscord.Chat.Proxy;
+using MewoDiscord.Media.Analysis;
 
 namespace MewoDiscord.Chat;
 
@@ -8,6 +9,8 @@ public class ChatGptSession
     internal List<ChatGptClient.ChatTurn> History { get; } = [];
 
     public ChatGptClient.GeneratedImage? LastImage { get; internal set; }
+
+    internal VideoContext? Videos { get; set; }
 
     public bool HasImage => LastImage != null;
 
@@ -21,7 +24,8 @@ public class ChatGptSession
             return;
         }
 
-        Append(turn);
+        Videos = turn.VideoUpdate ?? Videos;
+        Append(turn with { VideoUpdate = null });
         Append(new ChatGptClient.ChatTurn("assistant", ChatGptClient.BuildAssistantTurnText(delivered), []));
         if (delivered.Images.Count > 0)
         {
@@ -32,6 +36,7 @@ public class ChatGptSession
     public void Reset()
     {
         History.Clear();
+        Videos = null;
         LastImage = null;
         TotalTurns = 0;
     }

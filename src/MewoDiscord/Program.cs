@@ -13,6 +13,7 @@ using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
 using MewoDiscord.Legacy.OpenRouter;
 using MewoDiscord.Media;
+using MewoDiscord.Media.Analysis;
 using MewoDiscord.Posts.X.Translation;
 using MewoDiscord.Voice;
 
@@ -28,8 +29,14 @@ internal class Program
 
     private static readonly Type[] _chatGptCommandModules = [typeof(ChatGptAuthCommands), typeof(ChatGptSessionCommands)];
 
-    private static async Task Main()
+    private static async Task Main(string[] args)
     {
+        if (args is ["--analyze-audio", var pcm, var models, var sounds])
+        {
+            await AudioAnalysis.RunWorkerAsync(pcm, models, sounds == "on");
+            return;
+        }
+
         Log.Logger = new LoggerConfiguration()
             .WriteTo.Console()
             .WriteTo.File("logs/bot-.log", rollingInterval: RollingInterval.Day)
@@ -61,6 +68,7 @@ internal class Program
             ChatGptSessionStore.Load();
             CustomAiActionStore.Load();
             MediaSessionStore.Load();
+            BackgroundTasks.Run(VideoCache.CleanAsync);
 
             var ytDlpVersion = await YtDlpRunner.VersionAsync();
 

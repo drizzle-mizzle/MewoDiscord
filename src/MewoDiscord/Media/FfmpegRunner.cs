@@ -28,6 +28,9 @@ public static class FfmpegRunner
 
     private const int ProbeTimeoutSeconds = 60;
 
+    internal static readonly string[] LocalInputOptions =
+        ["-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,gif,apng,avi,webp_pipe,webp,mpeg,mpegts,ogg,flv"];
+
     internal static readonly string[] AllowedFormats = ["gif", "mp4", "webm", "png", "jpg", "webp"];
 
     internal static readonly string[] AllowedAudioFormats = ["mp3", "m4a", "opus", "ogg"];
@@ -156,7 +159,7 @@ public static class FfmpegRunner
         return await ExecuteAsync(workspace, arguments, outputPath, displayName, format);
     }
 
-    public static async Task<MediaInfo?> ProbeAsync(string path)
+    public static async Task<MediaInfo?> ProbeAsync(string path, bool restrictFormats = false)
     {
         try
         {
@@ -164,6 +167,7 @@ public static class FfmpegRunner
                 AppConfig.FfprobePath,
                 [
                     "-v", "error",
+                    .. restrictFormats ? LocalInputOptions : [],
                     "-show_entries",
                     "stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,bit_rate,channels,sample_rate"
                         + ":format=duration,bit_rate,format_name,size",

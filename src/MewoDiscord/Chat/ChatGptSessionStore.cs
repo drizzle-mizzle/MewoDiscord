@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
+using MewoDiscord.Media.Analysis;
 
 namespace MewoDiscord.Chat;
 
@@ -306,6 +307,7 @@ public static class ChatGptSessionStore
         {
             var dto = new SessionFileDto
             {
+                Videos = entry.Runtime.Videos,
                 TotalTurns = entry.Runtime.TotalTurns,
                 Turns = [.. entry.Runtime.History.Select(t => new TurnDto { Role = t.Role, Text = t.Text, Images = [.. t.ImageDataUrls] })],
                 LastImage = entry.Runtime.LastImage == null
@@ -353,6 +355,13 @@ public static class ChatGptSessionStore
                 return;
             }
 
+            if (dto.Videos is { Sources.Length: > 0 and <= 2 } videos &&
+                videos.Active >= 0 && videos.Active < videos.Sources.Length &&
+                videos.Sources.All(source => source is { AttachmentId: > 0, MessageId: > 0, FileName: not null }))
+            {
+                entry.Runtime.Videos = videos;
+            }
+
             foreach (var turn in dto.Turns ?? [])
             {
                 if (turn.Role != null && turn.Text != null)
@@ -398,6 +407,8 @@ public static class ChatGptSessionStore
         public int TotalTurns { get; init; }
 
         public List<TurnDto>? Turns { get; init; }
+
+        public VideoContext? Videos { get; init; }
 
         public ImageDto? LastImage { get; init; }
     }
