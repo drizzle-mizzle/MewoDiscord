@@ -41,6 +41,7 @@ internal sealed partial class ChannelHistory
 
     internal void BindImageFollowUp(IReadOnlyList<ChatTurn> turns, ulong anchor, bool allowDirect = true)
     {
+        RestoreTiles(turns);
         if (!CanSearchImages || RequesterId == 0)
         {
             return;
@@ -204,7 +205,7 @@ internal sealed partial class ChannelHistory
                     }
 
                     remainingBytes -= Math.Max(0, file.Size ?? 0);
-                    files.Add(new(item.MessageId, i + 1, file.Url, item.AuthorId));
+                    files.Add(new(item.MessageId, i + 1, file.Url, item.AuthorId, file.Id));
                 }
 
                 if (status != "complete")
@@ -242,7 +243,7 @@ internal sealed partial class ChannelHistory
                 _searchFiles.Add($"{cell.MessageId}:{cell.Number}", cell);
             }
 
-            views.Add(DescribeSheet(sheet, views.Count + 1));
+            views.Add(DescribeSheet(sheet));
         }
 
         if (CheckLocalAccess?.Invoke() == false)

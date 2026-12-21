@@ -124,7 +124,7 @@ internal sealed partial class ChatTools
         }
 
         var trace = new TurnTrace(_time, kind, [.. sources.Distinct().Take(SessionMemory.MaxSources)], channels, brief,
-            ImageSearch: history?.SearchProgress);
+            ImageSearch: history?.SearchProgress, Tiles: history?.Tiles.Count > 0 ? [.. history.Tiles] : null);
         return turn with { Trace = trace };
     }
 

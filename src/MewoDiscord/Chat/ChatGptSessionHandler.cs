@@ -387,6 +387,7 @@ public static partial class ChatGptSessionHandler
             reply.Images.Count > 0) with
         { VideoUpdate = request.Videos?.Current };
 
+        reply = tools.ResolveImageLinks(reply);
         var visible = VisibleText(reply.Text);
         if (visible.Length == 0 && reply.Images.Count == 0)
         {
@@ -638,7 +639,7 @@ public static partial class ChatGptSessionHandler
 
     internal static string VisibleText(string text) => FileMarkerRegex().Replace(text, "").Trim();
 
-    [GeneratedRegex(@"\[\[file:\d{1,20}:\d{1,2}\]\]")]
+    [GeneratedRegex(@"\[\[(?:file:\d{1,20}:\d{1,2}|tile:[A-Z]{2}\d{1,2})\]\]")]
     private static partial Regex FileMarkerRegex();
 
     private static MessageReference BuildReference(ulong referenceMessageId) =>

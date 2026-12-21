@@ -3,11 +3,12 @@ using MewoDiscord.Infrastructure;
 
 namespace MewoDiscord.Media.Analysis;
 
-internal record SheetImage(ulong MessageId, int Number, string Url, ulong AuthorId = 0);
+internal record SheetImage(ulong MessageId, int Number, string Url, ulong AuthorId = 0, ulong FileId = 0);
 
-internal record ImageSheet(byte[] Jpeg, int Columns, IReadOnlyList<SheetImage> Cells)
+internal record ImageSheet(byte[] Jpeg, int Columns, IReadOnlyList<SheetImage> Cells, string Prefix)
 {
-    internal static async Task<ImageSheet?> RenderAsync(IReadOnlyList<SheetImage> images, HttpClient http, VideoDownloadBudget budget)
+    internal static async Task<ImageSheet?> RenderAsync(IReadOnlyList<SheetImage> images, HttpClient http,
+        VideoDownloadBudget budget, string prefix)
     {
         if (images.Count is < 1 or > 10)
         {
@@ -47,6 +48,8 @@ internal record ImageSheet(byte[] Jpeg, int Columns, IReadOnlyList<SheetImage> C
             var target = workspace.PathFor($"cell-{cells.Count}.jpg");
             var scale = $"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
             var filter = single ? scale : scale + $",pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black";
+            // Индекс присваивается после отбраковки предыдущих файлов, до сборки сетки.
+            filter += $",pad=iw:ih+36:0:36:black,drawtext=text='{prefix}{cells.Count + 1}':x=8:y=4:fontsize=26:fontcolor=white";
             var ok = await EncodeAsync(input, target, filter, single: true);
             MediaWorkspace.Delete(input);
             if (ok)
@@ -69,8 +72,7 @@ internal record ImageSheet(byte[] Jpeg, int Columns, IReadOnlyList<SheetImage> C
         if (cells.Count > 1)
         {
             var rows = (cells.Count + columns - 1) / columns;
-            var filter = "drawtext=text='%{n}':start_number=1:x=6:y=5:fontsize=22:fontcolor=white:box=1:boxcolor=black," +
-                $"tile={columns}x{rows}:nb_frames={cells.Count}:padding=2";
+            var filter = $"tile={columns}x{rows}:nb_frames={cells.Count}:padding=2";
             result = workspace.PathFor("sheet.jpg");
             if (!await EncodeAsync(workspace.PathFor("cell-%d.jpg"), result, filter, single: false))
             {
@@ -78,7 +80,7 @@ internal record ImageSheet(byte[] Jpeg, int Columns, IReadOnlyList<SheetImage> C
             }
         }
 
-        return new ImageSheet(await File.ReadAllBytesAsync(result), columns, cells);
+        return new ImageSheet(await File.ReadAllBytesAsync(result), columns, cells, prefix);
     }
 
     private static async Task<bool> EncodeAsync(string input, string target, string filter, bool single)

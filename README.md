@@ -118,7 +118,9 @@ Ask `Найди в этом канале картинку с пивом «Мот
 before the current session. Mewo scans up to 1,000 messages in this channel, newest
 first, and sends up to 12 images in two numbered sheets to the model. The scan
 uses a shared 20 MiB download budget per turn. Matches link back to the original
-Discord message.
+Discord message. Mewo builds each link from the label printed above the image.
+Ask `Перепроверь ссылки` to reopen previously shown images while their references
+remain in the session. A removed attachment cannot be recovered.
 
 For `Найди фото, которое я присылал в этом году`, Mewo can filter by Discord author
 before downloading images. The 1,000-message limit still counts all scanned posts.

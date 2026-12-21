@@ -6,7 +6,8 @@ using MewoDiscord.Chat.Proxy;
 namespace MewoDiscord.Chat.Memory;
 
 internal sealed record TurnTrace(DateTimeOffset At, string Kind, ulong[] Sources, ulong[] Channels,
-    string? Brief = null, long EventId = 0, ImageSearchProgress? ImageSearch = null);
+    string? Brief = null, long EventId = 0, ImageSearchProgress? ImageSearch = null,
+    ImageTile[]? Tiles = null);
 
 internal sealed record MemoryEvent(long Id, DateTimeOffset At, string Kind, string Text, ulong[] Sources,
     ulong[] Channels, bool Pinned = false);

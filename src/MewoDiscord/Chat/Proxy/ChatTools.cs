@@ -225,7 +225,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
             string? Option(string key) => args.TryGetProperty(key, out var value) ? value.GetString() : null;
 
-            _requiresHistory |= name == "search_images" || name == "get_avatar" && history != null &&
+            _requiresHistory |= name is "search_images" or "inspect_images" || name == "get_avatar" && history != null &&
                 ulong.TryParse(Option("user"), out var userId) && history.HasVisibleAuthor(userId);
             var summary = history?.CanReadPeriod == true && history.Query.Contains("сводк", StringComparison.OrdinalIgnoreCase);
             var reportBytes = _remaining - 64;
@@ -283,6 +283,17 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     // Страницы канала нужны только до ответа, включая переход на другой API.
     internal IReadOnlyList<ChatTurn> WithResults(IReadOnlyList<ChatTurn> selected) =>
         [.. selected.SkipLast(1), _results.Aggregate(selected[^1], WithInspection)];
+
+    internal ChatReply ResolveImageLinks(ChatReply reply)
+    {
+        if (history == null || !reply.Text.Contains("[[", StringComparison.Ordinal))
+        {
+            return reply;
+        }
+
+        _requiresHistory = true;
+        return reply with { Text = history.ResolveImageLinks(reply.Text) };
+    }
 
     internal ChatTurn IncludeResults(ChatTurn turn) => _inspections.Aggregate(turn, WithInspection);
 }

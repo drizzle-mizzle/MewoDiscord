@@ -32,19 +32,19 @@ public class HistoryMediaTests
         var sheet = await tools.ExecuteAsync("inspect_images", JsonSerializer.Serialize(new { files }));
         Assert.StartsWith("data:image/jpeg;base64,", Assert.Single(sheet.ImageDataUrls));
         Assert.Contains("4 columns", sheet.Text);
-        Assert.Contains("[tile 5: 12:2]", sheet.Text);
-        Assert.Contains("[tile 10: 14:3]", sheet.Text);
+        Assert.Contains("[tile AA5]", sheet.Text);
+        Assert.Contains("[tile AA10]", sheet.Text);
         Assert.Equal(10, handler.Downloads);
         var single = await tools.ExecuteAsync("inspect_images", """{"files":["12:2"]}""");
         Assert.Single(single.ImageDataUrls);
-        Assert.Contains("[tile 1: 12:2]", single.Text);
+        Assert.Contains("[tile AB1]", single.Text);
         Assert.DoesNotContain("inspect_images", tools.Available());
 
         var session = new ChatGptSession();
         var turn = tools.IncludeResults(new("user", "что за аниме?", []));
-        const string answer = "Hellsing[[file:12:2]] и Ergo Proxy[[file:14:3]]";
-        session.Commit(turn, new(answer, []));
-        Assert.Equal("Hellsing и Ergo Proxy", ChatGptSessionHandler.VisibleText(answer));
+        var answer = tools.ResolveImageLinks(new("Hellsing[[seen:AA5]] и Ergo Proxy[[seen:AA10]]", []));
+        session.Commit(turn, answer);
+        Assert.Equal("Hellsing и Ergo Proxy", ChatGptSessionHandler.VisibleText(answer.Text));
         Assert.DoesNotContain("secret", turn.Text);
         Assert.DoesNotContain("channel history", turn.Text);
         for (var i = 0; i < MaxImageTurns; i++)
@@ -70,10 +70,12 @@ public class HistoryMediaTests
 
         var jpg = await SampleAsync("jpg");
         using var http = new HttpClient(new Handler(url => url.Contains("2.png", StringComparison.Ordinal) ? [1, 2, 3] : jpg));
-        var result = await History(http).InspectAsync(["11:1", "11:2", "11:3", "99:1"], new());
+        var history = History(http);
+        var result = await history.InspectAsync(["11:1", "11:2", "11:3", "99:1"], new());
         Assert.Single(result.ImageDataUrls);
-        Assert.Contains("[tile 2: 11:3]", result.Text);
-        Assert.DoesNotContain("11:2", result.Text);
+        Assert.Contains("[tile AA2]", result.Text);
+        Assert.Contains("[[file:11:3]]", history.ResolveImageLinks("[[photo:AA2]]"));
+        Assert.DoesNotContain(history.Tiles, item => item.Number == 2);
     }
 
     [Fact]
@@ -205,8 +207,11 @@ public class HistoryMediaTests
         Assert.Contains("messages scanned: 220", prepared.Text);
         Assert.Contains($"images loaded: {loaded}", prepared.Text);
         Assert.Contains(images > loaded ? "partial; scan: image limit" : "complete; scan: complete", prepared.Text);
-        Assert.Contains($"[tile {(sheets == 1 ? 10 : 2)}: {last}:2]", prepared.Text);
-        Assert.Contains($"[link: https://discord.com/channels/1/2/{last}]", prepared.Text);
+        var label = sheets == 1 ? "AA10" : "AB2";
+        Assert.Contains($"[tile {label}]", prepared.Text);
+        Assert.DoesNotContain("discord.com/channels", prepared.Text);
+        var match = tools.ResolveImageLinks(new($"[[photo:{label}]]", []));
+        Assert.Equal($"файл 2 — https://discord.com/channels/1/2/{last}", ChatGptSessionHandler.VisibleText(match.Text));
         Assert.DoesNotContain("secret", prepared.Text);
         Assert.DoesNotContain("search_images", tools.Available());
         Assert.Equal(160, history.Remaining);
@@ -218,9 +223,10 @@ public class HistoryMediaTests
         Assert.Equal(prepared.Text, Assert.Single(tools.WithResults([turn])).Text);
         if (sheets == 1)
         {
-            var zoom = await tools.ExecuteAsync("inspect_images", """{"files":["1:2"]}""");
+            var zoom = await tools.ExecuteAsync("inspect_images", """{"files":["AA10"]}""");
             Assert.Single(zoom.ImageDataUrls);
-            Assert.Contains("[tile 1: 1:2]", zoom.Text);
+            Assert.Contains("[tile AB1]", zoom.Text);
+            Assert.Contains("[[file:1:2]]", history.ResolveImageLinks("[[photo:AB1]]"));
         }
     }
 
@@ -264,7 +270,8 @@ public class HistoryMediaTests
         await tools.PrepareAsync([question]);
         var result = await tools.ExecuteAsync("search_images", "{}");
         Assert.Contains("can continue: yes", result.Text);
-        Assert.Contains("[tile 2: 21:4]", result.Text);
+        Assert.Contains("[tile AB2]", result.Text);
+        Assert.Contains("[[file:21:4]]", first.ResolveImageLinks("[[photo:AB2]]"));
         Assert.Equal(12, downloads.Count);
         var turn = tools.Remember(tools.IncludeResults(question), 120, first.Query, new(), false);
         session.Commit(turn, new("Не нашёл, искать дальше?", []), 121);
@@ -278,8 +285,11 @@ public class HistoryMediaTests
         var prepared = (await follow.PrepareAsync([.. history, new("user", next.Query, [])]))![^1];
         Assert.Equal(new ulong[] { 120, 22 }, bounds);
         Assert.Single(prepared.ImageDataUrls);
-        Assert.Contains("[tile 1: 21:5]", prepared.Text);
-        Assert.Contains("[tile 4: 21:8] [link: https://discord.com/channels/1/2/21]", prepared.Text);
+        Assert.Contains("[tile AC1]", prepared.Text);
+        Assert.Contains("[tile AC4]", prepared.Text);
+        var links = next.ResolveImageLinks("стакан [[photo:AC4]], бутылка [[photo:AA1]], робот [[photo:AC1]]");
+        Assert.Equal("стакан файл 8 — https://discord.com/channels/1/2/21, бутылка файл 1 — https://discord.com/channels/1/2/22, " +
+            "робот файл 5 — https://discord.com/channels/1/2/21", ChatGptSessionHandler.VisibleText(links));
         Assert.Contains("can continue: no", prepared.Text);
         Assert.Equal(16, downloads.Count);
         Assert.Equal(16, downloads.Distinct().Count());
@@ -345,6 +355,59 @@ public class HistoryMediaTests
         Assert.True(history.HasVisibleAuthor(7));
         Assert.False(history.HasVisibleAuthor(8));
         Assert.Equal(11, history.ImageSlots);
+    }
+
+    [Fact]
+    public async Task ПерепроверкаТрёхСтарыхФайловПоМеткамУчитываетПерестановкуВложений()
+    {
+        if (Environment.GetEnvironmentVariable("MEWO_TEST_FFMPEG") != "1")
+        {
+            return;
+        }
+
+        var png = await SampleAsync("png");
+        var urls = new List<string>();
+        using var http = new HttpClient(new Handler(url =>
+        {
+            urls.Add(url);
+            return png;
+        }));
+        var first = new ChannelHistory(1, 2, 100, 120, 160, (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException(), client: http)
+        {
+            RequesterId = 7,
+            ImagePage = (_, _) => Task.FromResult<IReadOnlyList<ChatMedia>>(
+                [new(33, [FileAt(10)], null, false), new(22, [FileAt(20)], null, false), new(11, [FileAt(30)], null, false)])
+        };
+        var tools = new ChatTools(null, first);
+        var session = new ChatGptSession();
+        await tools.ExecuteAsync("search_images", "{}");
+        var answer = tools.ResolveImageLinks(new("робот [[photo:AA3]], бутылка [[photo:AA1]], стакан [[photo:AA2]]", []));
+        var turn = tools.Remember(tools.IncludeResults(new("user", "поиск", [])), 120, "поиск", new(), false);
+        session.Commit(turn, answer, 121);
+        Assert.Contains("[[tile:AA3]]", session.History[^1].Text);
+        Assert.DoesNotContain("[[", ChatGptSessionHandler.VisibleText(answer.Text));
+        Assert.DoesNotContain("secret", JsonSerializer.Serialize(session.History[^1].Trace));
+
+        urls.Clear();
+        var next = new ChannelHistory(1, 2, 100, 122, 160, (_, _) => throw new InvalidOperationException(),
+            id => Task.FromResult<ChannelMessage?>(new(id, 7, "Alex", "старый текст",
+                new(id, [FileAt(99), FileAt(id switch { 33 => 10, 22 => 20, _ => 30 })], null, false))), client: http);
+        next.BindImageFollowUp(session.History, 121);
+        var check = new ChatTools(null, next);
+        var refreshed = await check.ExecuteAsync("inspect_images", """{"files":["AA3","33:1","AA2","22:2"]}""");
+        Assert.Single(refreshed.ImageDataUrls);
+        Assert.Contains("[tile AB1]", refreshed.Text);
+        Assert.Equal(["30", "10", "20"], urls.Select(url => new Uri(url).Segments[^1].Split('.')[0]));
+        Assert.Equal(7, next.Lookups);
+        Assert.DoesNotContain("старый текст", refreshed.Text);
+        Assert.Contains("message unavailable", await next.ReadMessagesAsync(["33"]));
+        var verified = check.ResolveImageLinks(new("[[photo:AB1]] [[photo:AB2]] [[photo:AB3]]", []));
+        Assert.Equal("файл 2 — https://discord.com/channels/1/2/11 файл 2 — https://discord.com/channels/1/2/33 " +
+            "файл 2 — https://discord.com/channels/1/2/22", ChatGptSessionHandler.VisibleText(verified.Text));
+
+        static ChatMediaFile FileAt(ulong id) =>
+            new(id, $"https://cdn.discordapp.com/{id}.png?secret", "a.png", "image/png");
     }
 
     private static ChannelHistory History(HttpClient client)

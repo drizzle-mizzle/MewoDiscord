@@ -291,6 +291,12 @@ public static class BotMessages
     public static string ChatGptImageTooBig(string size) =>
         Format(nameof(ChatGptImageTooBig), ("{size}", size));
 
+    public static string ChatGptImageSource(int number, string link) =>
+        Format(nameof(ChatGptImageSource), ("{number}", number.ToString()), ("{link}", link));
+
+    public static string ChatGptImageSourceUnknown() =>
+        Format(nameof(ChatGptImageSourceUnknown));
+
     public static string ChatGptEmptyPrompt() =>
         Format(nameof(ChatGptEmptyPrompt));
 

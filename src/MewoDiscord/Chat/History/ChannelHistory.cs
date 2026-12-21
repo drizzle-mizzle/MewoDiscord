@@ -204,37 +204,29 @@ internal sealed partial class ChannelHistory(
         var selected = new List<SheetImage>();
         foreach (var key in keys.Distinct())
         {
-            if (_searchFiles.TryGetValue(key, out var found))
+            if (await SelectImageAsync(key) is { } image && !selected.Contains(image))
             {
-                selected.Add(found);
-            }
-            else if (await FileAsync(key) is { } source && ChannelMessage.IsImage(source.File) && source.File.Available)
-            {
-                selected.Add(new(source.Message.Id, source.Index, source.File.Url));
+                selected.Add(image);
             }
         }
 
+        if (CheckLocalAccess?.Invoke() == false)
+        {
+            return new("user", "[images unavailable]", []);
+        }
+
         var sheet = await RenderAsync(selected, keys.Length, budget);
-        return sheet == null ? new("user", "[images unavailable]", []) : DescribeSheet(sheet);
+        return sheet == null || CheckLocalAccess?.Invoke() == false
+            ? new("user", "[images unavailable]", []) : DescribeSheet(sheet);
     }
 
     private async Task<ImageSheet?> RenderAsync(IReadOnlyList<SheetImage> selected, int requested, ChatInputBudget budget)
     {
         _sheets--;
         _images -= requested;
-        var sheet = selected.Count == 0 ? null : await ImageSheet.RenderAsync(selected, client ?? MediaDownload.ChatHttp, _downloads);
+        var sheet = selected.Count == 0 ? null :
+            await ImageSheet.RenderAsync(selected, client ?? MediaDownload.ChatHttp, _downloads, NextPrefix());
         return sheet != null && budget.TryAdd(sheet.Jpeg.Length, true) ? sheet : null;
-    }
-
-    private ChatTurn DescribeSheet(ImageSheet sheet, int? number = null)
-    {
-        var cells = sheet.Cells.Select((cell, index) =>
-            $"[tile {index + 1}: {cell.MessageId}:{cell.Number}]" +
-            (number == null ? "" : $" [link: {LinkPrefix}{channelId}/{cell.MessageId}]") +
-            (cell.AuthorId == 0 ? "" : $" [user {cell.AuthorId}]"));
-        var label = number == null ? "" : $" {number}";
-        var caption = $"[image sheet{label}, row-major, {sheet.Columns} columns; only listed files loaded]\n" + string.Join('\n', cells);
-        return new("user", caption, [BuildDataUrl("image/jpeg", sheet.Jpeg)]);
     }
 
     internal async Task<string?> ReopenAsync(ulong id)

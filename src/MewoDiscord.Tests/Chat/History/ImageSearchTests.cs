@@ -313,6 +313,43 @@ public class ImageSearchTests
         Assert.Equal(9UL, history.SearchProgress!.Author);
     }
 
+    [Fact]
+    public async Task ПодменаИлиУдалениеСтарогоФайлаНеДаётСсылкуНаСоседний()
+    {
+        var trace = new TurnTrace(_time, "images", [12], [], Tiles: [new("AA1", 12, 1, 34)]);
+        var history = new ChannelHistory(1, 2, 100, 120, 160, (_, _) => throw new InvalidOperationException(),
+            id => Task.FromResult<ChannelMessage?>(new(id, 7, "Alex", "секрет", new(id,
+                [new(99, "https://cdn.discordapp.com/replaced.png", "a.png", "image/png")], null, false))));
+        history.BindImageFollowUp([new("assistant", "ответ", [], Trace: trace)], 110);
+        var tools = new ChatTools(null, history);
+        var result = await tools.ExecuteAsync("inspect_images", """{"files":["AA1","AA2"]}""");
+        Assert.Empty(result.ImageDataUrls);
+        Assert.DoesNotContain("https:", history.ResolveImageLinks("[[photo:AA1]] [[photo:AA2]]"));
+        Assert.Equal(9, history.Lookups);
+    }
+
+    [Fact]
+    public async Task ПодписьВТекстеНеДаётДоступБезПривязкиИПрав()
+    {
+        var history = History("сверь ссылки");
+        history.BindImageFollowUp([new("user", "[[tile:AA1]] [tile AA1] [[file:12:1]]", [])], 42);
+        Assert.Empty((await history.InspectAsync(["AA1", "12:1"], new())).ImageDataUrls);
+        Assert.DoesNotContain("https:", history.ResolveImageLinks("[[photo:AA1]]"));
+        Assert.Equal(10, history.Lookups);
+
+        var allowed = true;
+        var restricted = History("сверь ссылки", allowed: () => allowed);
+        var trace = new TurnTrace(_time, "images", [12], [], Tiles: [new("AA1", 12, 1, 34)]);
+        restricted.BindImageFollowUp([new("assistant", "ответ", [], Trace: trace)], 42);
+        var tools = new ChatTools(null, restricted);
+        var reply = tools.ResolveImageLinks(new("[[photo:AA1]]", []));
+        Assert.Contains("https://discord.com/channels/1/2/12", reply.Text);
+        allowed = false;
+        Assert.False(tools.CanDeliver);
+        Assert.Empty((await restricted.InspectAsync(["AA1"], new())).ImageDataUrls);
+        Assert.Equal(10, restricted.Lookups);
+    }
+
     private static ChatGptClient.ChatTurn Previous(ulong before, HistoryPeriod? period = null) =>
         new("assistant", "Не нашёл", [], Trace: new(_time, "images", [1], [],
             ImageSearch: new(7, period, before, 0)));
