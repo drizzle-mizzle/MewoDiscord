@@ -303,6 +303,132 @@ public class ChatMediaTests
         }
     }
 
+    [Theory]
+    [InlineData("https://media.tenor.com/abc/animation.gif")]
+    [InlineData("https://media1.tenor.com/abc/animation.mp4")]
+    [InlineData("https://static.klipy.com/items/abc.gif")]
+    [InlineData("https://static1.klipy.com/items/abc.webm")]
+    [InlineData("https://static2.klipy.com/items/abc.gif")]
+    [InlineData("https://media3.giphy.com/media/abc/giphy.gif")]
+    public void АнимацияИзСсылкиИПревьюНеПревращаетсяВПервыйКадр(string url)
+    {
+        var embed = new EmbedBuilder().WithImageUrl(url).Build();
+        var media = ChatMedia.Read(1, [], [embed], [], $"что это? {url}");
+        var animation = Assert.Single(media.Files);
+        Assert.True(animation.Available && animation.Video && !animation.Preview);
+        Assert.Equal(url, animation.Url);
+        Assert.Equal(animation.Id, Assert.Single(ChatMedia.Read(1, [], [], [], url).Files).Id);
+    }
+
+    [Theory]
+    [InlineData("https://tenor.com/view/cat-gif-123", "https://media.tenor.com/abc/cat.mp4")]
+    [InlineData("https://klipy.com/gifs/cat", "https://static2.klipy.com/abc/cat.mp4")]
+    [InlineData("https://giphy.com/gifs/cat-123", "https://media.giphy.com/media/abc/giphy.mp4")]
+    public async Task СтраницаСОднойОбложкойВосстанавливаетРолик(string page, string url)
+    {
+        var requests = 0;
+        using var http = Client(address =>
+        {
+            requests++;
+            Assert.Equal(page, address);
+            return new(HttpStatusCode.OK)
+            {
+                Content = new StringContent($"""
+                    <meta property="og:image" content="https://media.tenor.com/abc/small.gif">
+                    <meta property="og:video" content="https://example.org/other.mp4">
+                    <meta property="og:video:secure_url" content="{url}">
+                    """)
+            };
+        });
+        var embed = new EmbedBuilder().WithUrl(page).WithThumbnailUrl("https://media.tenor.com/abc/cat.png").Build();
+        var media = ChatMedia.Read(1, [], [embed], [], page);
+        var resolver = new ChatMediaResolver(_ => Task.FromResult<ChatMedia?>(media), pages: http);
+        var files = await resolver.CollectAsync(media, true, true);
+        var animation = Assert.Single(files, file => !file.Preview);
+        Assert.True(animation.Video);
+        Assert.Equal(url, animation.Url);
+        Assert.Equal(1, requests);
+
+        var afterRestart = new ChatMediaResolver(_ => Task.FromResult<ChatMedia?>(ChatMedia.Read(1, [], [], [], page)), pages: http);
+        var same = await afterRestart.FindAsync(1, animation.Id);
+        Assert.NotNull(same);
+        var refreshed = await afterRestart.CandidatesAsync(1, same, true).FirstAsync();
+        Assert.Equal(url, refreshed.Url);
+        Assert.Equal(2, requests);
+    }
+
+    [Theory]
+    [InlineData("https://tenor.com.example.org/view/test")]
+    [InlineData("https://klipy.com@127.0.0.1/gifs/test")]
+    [InlineData("https://klipy.com:1234/gifs/test")]
+    [InlineData("https://static.klipy.com.example.org/clip.gif")]
+    [InlineData("https://example.org/test.gif")]
+    [InlineData("https://tenor.com/settings")]
+    public void СсылкаНаПроизвольныйСайтНеСчитаетсяАнимацией(string url) =>
+        Assert.Empty(AnimationLinks.InText(url));
+
+    [Fact]
+    public async Task БезАнализаСтраницыНеЗагружаются()
+    {
+        using var http = Client(_ => throw new InvalidOperationException());
+        var media = ChatMedia.Read(1, [], [], [], "https://klipy.com/gifs/cat");
+        var resolver = new ChatMediaResolver(_ => throw new InvalidOperationException(), pages: http);
+        var file = Assert.Single(await resolver.CollectAsync(media, false, false));
+        Assert.False(file.Available);
+    }
+
+    [Fact]
+    public async Task ГифкаПоСсылкеДаётРаскадровкуИРазныеКадрыПриУточнении()
+    {
+        if (Environment.GetEnvironmentVariable("MEWO_TEST_FFMPEG") != "1")
+        {
+            return;
+        }
+
+        const string page = "https://klipy.com/gifs/example";
+        const string gif = "https://static1.klipy.com/test/animation.gif";
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(temp.FullName, "animation.gif");
+            var generated = await ProcessRunner.RunAsync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
+                "testsrc2=s=160x90:r=10:d=2.8", path], TimeSpan.FromSeconds(10));
+            Assert.True(generated.Ok, generated.StandardError);
+            var media = ChatMedia.Read(1, [], [new EmbedBuilder().WithUrl(page)
+                .WithImageUrl("https://static1.klipy.com/test/first.jpg").Build()], [], page);
+            var requests = new List<string>();
+            using var http = Client(address =>
+            {
+                requests.Add(address);
+                return address == page
+                    ? new(HttpStatusCode.OK) { Content = new StringContent($"<meta property='og:image' content='{gif}'>") }
+                    : Response(File.ReadAllBytes(path));
+            });
+            var resolver = new ChatMediaResolver(_ => Task.FromResult<ChatMedia?>(media), pages: http);
+            var files = new List<ChatGptClient.InputFile>();
+            var budget = new ChatInputBudget();
+            var cache = new VideoCache(temp.FullName, 1024 * 1024);
+            var turn = new VideoTurn(resolver, null, http, cache);
+            await new ChatMediaReader(resolver, turn, files, budget, http).ReadAsync(media, true);
+            await turn.PrepareAsync("что это?", files, budget);
+            Assert.Contains("storyboard 3x2", turn.Summary);
+            Assert.True(Assert.Single(files).IsQuoted);
+            files.Clear();
+            var first = new VideoTurn(resolver, turn.Current, http, cache);
+            await first.PrepareAsync("на 1 секунде", files, new());
+            var image = Assert.Single(files).Content;
+            files.Clear();
+            var second = new VideoTurn(resolver, first.Current, http, cache);
+            await second.PrepareAsync("на 2 секунде", files, new());
+            Assert.False(image.SequenceEqual(Assert.Single(files).Content));
+            Assert.Equal([page, gif], requests);
+        }
+        finally
+        {
+            temp.Delete(true);
+        }
+    }
+
     private static ChatMedia Gallery(string url)
     {
         var gallery = new MediaGalleryBuilder().AddItem(new MediaGalleryItemProperties(new UnfurledMediaItemProperties(url)));

@@ -8,11 +8,12 @@ namespace MewoDiscord.Chat;
 // Один экземпляр на ход, включая дополнительный просмотр модели.
 internal sealed class ChatMediaResolver(
     Func<ulong, Task<ChatMedia?>> refresh,
-    Func<PostLink, Task<IReadOnlyList<SocialMedia>>>? fetch = null)
+    Func<PostLink, Task<IReadOnlyList<SocialMedia>>>? fetch = null, HttpClient? pages = null)
 {
     private static readonly SemaphoreSlim _postSlot = new(1, 1);
     private readonly Dictionary<ulong, ChatMedia?> _fresh = [];
     private readonly Dictionary<ulong, ChatMedia> _messages = [];
+    private readonly Dictionary<string, string?> _animations = [];
     private PostLink? _lookup;
     private readonly List<ChatMediaFile> _originals = [];
 
@@ -31,6 +32,24 @@ internal sealed class ChatMediaResolver(
             {
                 media = updated with { Post = updated.Post ?? media.Post };
             }
+        }
+
+        if (allowVideo && media.Files.Any(file => file.AnimationPage != null && !file.Available))
+        {
+            var resolved = new List<ChatMediaFile>();
+            foreach (var file in media.Files)
+            {
+                if (!file.Available && file.AnimationPage is { } page && await AnimationAsync(page) is { } url)
+                {
+                    resolved.Add(file with { Url = url });
+                }
+                else
+                {
+                    resolved.Add(file);
+                }
+            }
+
+            media = media with { Files = resolved };
         }
 
         _messages[media.MessageId] = media;
@@ -84,6 +103,16 @@ internal sealed class ChatMediaResolver(
             yield return file;
         }
 
+        if (file.AnimationPage is { } page)
+        {
+            if (await AnimationAsync(page) is { } url && url != file.Url)
+            {
+                yield return file with { Url = url };
+            }
+
+            yield break;
+        }
+
         if (!quoted || _originals.Contains(file) || file.Preview || !_messages.TryGetValue(messageId, out var media))
         {
             yield break;
@@ -113,6 +142,28 @@ internal sealed class ChatMediaResolver(
         {
             yield return original;
         }
+    }
+
+    private async Task<string?> AnimationAsync(string page)
+    {
+        if (!_animations.TryGetValue(page, out var url) && _animations.Count < 2)
+        {
+            if (await _postSlot.WaitAsync(TimeSpan.FromSeconds(2)))
+            {
+                try
+                {
+                    url = await AnimationLinks.ResolveAsync(page, pages ?? Media.Analysis.MediaDownload.ChatHttp);
+                }
+                finally
+                {
+                    _postSlot.Release();
+                }
+            }
+
+            _animations[page] = url;
+        }
+
+        return url;
     }
 
     private async Task<ChatMedia?> RefreshAsync(ulong id)

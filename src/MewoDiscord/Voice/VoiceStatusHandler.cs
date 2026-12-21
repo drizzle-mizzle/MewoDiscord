@@ -187,7 +187,7 @@ public static class VoiceStatusHandler
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Журнал канала {ChannelId} недоступен: {ErrorType}", channelId, ex.GetType().Name);
+            BotLogger.ReportFailure(FailureKind.Voice, "Журнал канала {ChannelId} недоступен: {ErrorType}", channelId, ex.GetType().Name);
             return null;
         }
     }

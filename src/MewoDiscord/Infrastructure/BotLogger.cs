@@ -8,6 +8,41 @@ using Serilog.Events;
 
 namespace MewoDiscord.Infrastructure;
 
+internal enum FailureKind
+{
+    XPreview,
+    TelegramPreview,
+    YoutubePreview,
+    Music,
+    Chat,
+    Action,
+    Delivery,
+    Interaction,
+    Startup,
+    Storage,
+    Voice
+}
+
+internal sealed class FailureGate
+{
+    private readonly Dictionary<FailureKind, DateTime> _sent = [];
+    private readonly Lock _lock = new();
+
+    internal bool TrySend(FailureKind kind, DateTime now)
+    {
+        lock (_lock)
+        {
+            if (_sent.TryGetValue(kind, out var last) && now - last < TimeSpan.FromMinutes(1))
+            {
+                return false;
+            }
+
+            _sent[kind] = now;
+            return true;
+        }
+    }
+}
+
 public static partial class BotLogger
 {
     private const string CommandsThreadKey = "commands";
@@ -18,6 +53,7 @@ public static partial class BotLogger
     private static ulong _channelId;
     private static bool _startupAnnounced;
 
+    private static readonly FailureGate _failures = new();
     private static readonly ConcurrentDictionary<string, IThreadChannel> _threads = new();
 
     public static void SetClient(DiscordSocketClient client)
@@ -97,6 +133,20 @@ public static partial class BotLogger
     public static void Write(LogEventLevel level, Exception? exception, string template, params object[] args)
     {
         Log.Write(level, exception, template, args);
+    }
+
+    // В Discord передаём только итоговые ошибки с ID и кодами, без текстов исключений.
+    internal static void ReportFailure(FailureKind kind, string template, params object[] args)
+    {
+        Error(template, args);
+        if (_channelId == 0 || _client?.GetChannel(_channelId) is not ITextChannel channel ||
+            !_failures.TrySend(kind, DateTime.UtcNow))
+        {
+            return;
+        }
+
+        var text = $"⚠️ {RenderTemplate(template, args)}";
+        BackgroundTasks.Run(() => channel.SendMessageAsync(text, allowedMentions: AllowedMentions.None));
     }
 
     public static void LogCommand(string template, params object[] args)

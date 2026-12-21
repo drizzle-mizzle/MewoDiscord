@@ -4,7 +4,7 @@ using MewoDiscord.Infrastructure;
 
 namespace MewoDiscord.Media.Analysis;
 
-internal record VideoView(VideoSource Source, string Summary, byte[]? Image = null);
+internal record VideoView(VideoSource Source, string Summary, byte[]? Image = null, MusicSample? Sample = null);
 
 internal static class VideoAnalyzer
 {
@@ -90,6 +90,7 @@ internal static class VideoAnalyzer
         var range = window.IsFrame
             ? new VideoWindow(Math.Max(0, window.Start - 3), Math.Min(duration, window.End + 3))
             : window;
+        MusicSample? sample = null;
         if (info.Audio == null)
         {
             source = source with { Audio = new AudioAnalysis("no audio track", []) };
@@ -98,13 +99,14 @@ internal static class VideoAnalyzer
         {
             var analysis = await VideoStoryboard.AudioAsync(workspace, path, range,
                 AppConfig.MediaSettings.AudioModelsDirectory, AppConfig.MediaSettings.AnalyzeSounds);
-            source = source with { Audio = analysis, AudioRange = analysis == AudioAnalysis.Unavailable ? null : range };
+            sample = analysis.Sample;
+            source = source with { Audio = analysis with { Sample = null }, AudioRange = analysis == AudioAnalysis.Unavailable ? null : range };
         }
 
         source = source with { Last = window };
         var summary = new StringBuilder(image?.Description ?? "frames unavailable");
         AppendAudio(summary, source.Audio, range);
-        return new VideoView(source, summary.ToString(), image?.Image);
+        return new VideoView(source, summary.ToString(), image?.Image, sample);
     }
 
     private static async Task<double> AnimationDurationAsync(string path)

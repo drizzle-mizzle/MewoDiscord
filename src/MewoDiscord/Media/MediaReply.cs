@@ -1,6 +1,7 @@
 using Discord;
 using Discord.WebSocket;
 
+using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
 
 namespace MewoDiscord.Media;
@@ -29,7 +30,8 @@ public static class MediaReply
         }
         catch (Exception ex)
         {
-            BotLogger.Error("Не удалось отправить результат обработки медиа: {Message}", ex.Message);
+            BotLogger.ReportFailure(FailureKind.Delivery, "Не удалось отправить файл для сообщения {Id} ({ErrorType})", message.Id, ex.GetType().Name);
+            await SendEmbedAsync(message, BotEmbeds.Error(BotMessages.MediaDeliveryFailed()));
             return null;
         }
     }
@@ -45,7 +47,7 @@ public static class MediaReply
         }
         catch (Exception ex)
         {
-            BotLogger.Error("Не удалось отправить сообщение действия: {Message}", ex.Message);
+            BotLogger.ReportFailure(FailureKind.Delivery, "Не удалось ответить на сообщение {Id} ({ErrorType})", message.Id, ex.GetType().Name);
             return null;
         }
     }

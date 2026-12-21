@@ -122,7 +122,8 @@ public static class EditProfilePicture
         }
         catch (Exception ex)
         {
-            BotLogger.Error("Не удалось отправить карточку аватарки: {Message}", ex.Message);
+            BotLogger.ReportFailure(FailureKind.Delivery, "Не удалось отправить аватарку для сообщения {Id} ({ErrorType})", message.Id, ex.GetType().Name);
+            await MediaReply.SendEmbedAsync(message, BotEmbeds.Error(BotMessages.MediaDeliveryFailed()));
             return null;
         }
         finally

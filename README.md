@@ -52,7 +52,11 @@ for the features you use.
   disconnecting an idle participant.
 - **Posts.** X and Telegram links show photos or videos. YouTube links retain the player and add
   statistics, including estimates from Return YouTube Dislike. Set `YoutubeApiKey` for the YouTube Data API.
-- **Logging.** Set `LogsChannelId` for command and ChatGPT activity logs. Use `0` to disable a channel.
+  If a preview fails, Mewo lists the affected X or Telegram links in one reply per service.
+  Text-only posts and successful fallback requests produce no warning.
+- **Logging.** Set `LogsChannelId` for command and ChatGPT activity logs and operational alerts.
+  Discord receives at most one alert per category per minute. Local logs retain every failure.
+  Set the channel ID to `0` to disable Discord logging.
   ChatGPT history and images are stored under `state/chatgpt_sessions/`.
 - **Time.** Set `LocalTimeZone` to an IANA time zone for cleanup commands and log timestamps.
 
@@ -84,6 +88,8 @@ optionally, `InstantModel` to models available through your proxy.
 Attach a video or reply to a message with an attachment, gallery or video embed.
 For old X and Telegram cards, mention Mewo in your reply. If Discord can't supply
 the file, Mewo tries the original post. A new chat can read older cards.
+You can also reply to a GIF from Tenor, Klipy or GIPHY. If Discord supplies only a poster,
+Mewo looks for a downloadable animation in the page metadata.
 Ask `Что происходит?`, then reply to the latest answer with `Посмотри с 22 по 33 секунду`,
 `На 1:24 справа сверху` or `А на втором видео?`. Mewo samples up to 12 frames per sheet.
 Brief events can be missed. For clips longer than three minutes, specify a shorter interval.
@@ -102,6 +108,18 @@ with `drawtext` and `tile`, and run `sh scripts/audio-models.sh /path/to/models`
 Set `AnalyzeSounds: false` to disable sound classification or `AnalyzeVideo: false` to disable
 video analysis. `UseVideoTool: false` under `[CHATGPT_SETTINGS]` disables the model's optional
 extra inspection. Explicit time requests still work.
+
+### Music recognition
+
+When YAMNet detects music, Mewo automatically tries to identify one track per turn.
+It sends a fingerprint of up to 10 seconds of audio to Shazam through
+[ShazamIO](https://github.com/shazamio/ShazamIO). Audio stays on the host. This unofficial
+client needs no API key. Matches and service availability are not guaranteed.
+
+Docker includes the Python worker. For a local setup, install `shazamio==0.9.0` in a Python
+virtual environment and set `MusicPythonPath` in `[MEDIA]` to its interpreter. To keep sound
+classification local and disable track identification, set `RecognizeMusic: false`.
+Disabling `AnalyzeSounds` also disables music recognition.
 
 ## Commands
 

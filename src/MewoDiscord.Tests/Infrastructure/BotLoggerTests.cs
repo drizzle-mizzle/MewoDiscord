@@ -5,6 +5,32 @@ namespace MewoDiscord.Tests.Infrastructure;
 [Trait("Category", "Offline")]
 public class BotLoggerTests
 {
+    [Fact]
+    public void Журнал_ПовторыОграниченыПоКатегорииБезПродленияОкна()
+    {
+        var gate = new FailureGate();
+        var now = DateTime.UnixEpoch;
+        Assert.True(gate.TrySend(FailureKind.XPreview, now));
+        Assert.False(gate.TrySend(FailureKind.XPreview, now.AddSeconds(59)));
+        Assert.True(gate.TrySend(FailureKind.Storage, now.AddSeconds(59)));
+        Assert.True(gate.TrySend(FailureKind.XPreview, now.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void Журнал_ОдновременныеСбоиДаютОдноУведомление()
+    {
+        var gate = new FailureGate();
+        var sent = 0;
+        Parallel.For(0, 20, _ =>
+        {
+            if (gate.TrySend(FailureKind.Chat, DateTime.UnixEpoch))
+            {
+                Interlocked.Increment(ref sent);
+            }
+        });
+        Assert.Equal(1, sent);
+    }
+
     [Theory]
     [InlineData("😀")]
     [InlineData("👩‍💻")]

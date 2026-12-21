@@ -16,6 +16,11 @@ internal static class MediaDownload
         Timeout = TimeSpan.FromSeconds(30)
     };
 
+    internal static bool AnimationHost(string host) => host is
+        "media.tenor.com" or "media1.tenor.com" or "media2.tenor.com" or "media3.tenor.com" or "media4.tenor.com" or "c.tenor.com" or
+        "static.klipy.com" or "static1.klipy.com" or "static2.klipy.com" or "media.klipy.com" or
+        "media.giphy.com" or "media0.giphy.com" or "media1.giphy.com" or "media2.giphy.com" or "media3.giphy.com" or "media4.giphy.com" or "i.giphy.com";
+
     internal static bool Allowed(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
@@ -24,8 +29,8 @@ internal static class MediaDownload
             return false;
         }
 
-        return uri.Host is "cdn.discordapp.com" or "media.discordapp.net" or "video.twimg.com" or "pbs.twimg.com"
-            or "media.tenor.com" or "media.giphy.com" or "cdn-telegram.org" or "telesco.pe" ||
+        return AnimationHost(uri.Host) || uri.Host is "cdn.discordapp.com" or "media.discordapp.net" or "video.twimg.com" or "pbs.twimg.com"
+            or "cdn-telegram.org" or "telesco.pe" ||
             uri.Host.EndsWith(".cdn-telegram.org", StringComparison.Ordinal) ||
             uri.Host.EndsWith(".telesco.pe", StringComparison.Ordinal) ||
             uri.Host.EndsWith(".discordapp.net", StringComparison.Ordinal);

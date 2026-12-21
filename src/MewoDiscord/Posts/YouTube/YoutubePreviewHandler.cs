@@ -39,7 +39,7 @@ public static class YoutubePreviewHandler
             }
             catch (Exception ex)
             {
-                BotLogger.Error("Ошибка превью YouTube в сообщении {MessageId}: {Message}", message.Id, ex.Message);
+                BotLogger.ReportFailure(FailureKind.YoutubePreview, "Ошибка превью YouTube в сообщении {MessageId} ({ErrorType})", message.Id, ex.GetType().Name);
             }
         });
     }
@@ -81,6 +81,7 @@ public static class YoutubePreviewHandler
 
         if (infos.Count == 0)
         {
+            BotLogger.ReportFailure(FailureKind.YoutubePreview, "Нет данных для превью YouTube в сообщении {MessageId}", message.Id);
             return;
         }
 

@@ -145,6 +145,9 @@ public static class BotMessages
     public static string SetTemperature(string value) =>
         Format(nameof(SetTemperature), ("{value}", value));
 
+    public static string TelegramPreviewFailed(string url) =>
+        Format(nameof(TelegramPreviewFailed), ("{url}", url));
+
     public static string TelegramFooter() =>
         Format(nameof(TelegramFooter));
 
@@ -153,6 +156,9 @@ public static class BotMessages
 
     public static string XFooter() =>
         Format(nameof(XFooter));
+
+    public static string XPreviewFailed(string url) =>
+        Format(nameof(XPreviewFailed), ("{url}", url));
 
     public static string XTooBig(string size, string url) =>
         Format(nameof(XTooBig), ("{size}", size), ("{url}", url));
@@ -220,6 +226,12 @@ public static class BotMessages
             ("{updated}", updated),
             ("{link}", link));
 
+    public static string InteractionFailed() =>
+        Format(nameof(InteractionFailed));
+
+    public static string ChatGptInterrupted() =>
+        Format(nameof(ChatGptInterrupted));
+
     public static string ChatGptRequestFailed() =>
         Format(nameof(ChatGptRequestFailed));
 
@@ -261,6 +273,9 @@ public static class BotMessages
     public static string MediaInvalidRange() => Format(nameof(MediaInvalidRange));
 
     public static string ChatGptStatusFailed() => Format(nameof(ChatGptStatusFailed));
+
+    public static string MediaDeliveryFailed() =>
+        Format(nameof(MediaDeliveryFailed));
 
     public static string MediaFailed() =>
         Format(nameof(MediaFailed));

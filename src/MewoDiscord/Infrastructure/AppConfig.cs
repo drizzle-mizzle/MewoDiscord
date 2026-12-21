@@ -53,6 +53,10 @@ public static class AppConfig
 
         public int VideoCacheMiB => Math.Clamp(GetInt(SectionName, nameof(VideoCacheMiB), 128), 0, 512);
 
+        public bool RecognizeMusic => GetBool(SectionName, nameof(RecognizeMusic), true);
+
+        public string MusicPythonPath => Get(SectionName, nameof(MusicPythonPath), OperatingSystem.IsWindows() ? "python" : "python3");
+
         public bool AnalyzeSounds => GetBool(SectionName, nameof(AnalyzeSounds), true);
 
         public string AudioModelsDirectory => Get(SectionName, nameof(AudioModelsDirectory), Path.Combine(AppContext.BaseDirectory, "models"));

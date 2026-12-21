@@ -21,15 +21,17 @@ internal static class ProcessRunner
         IReadOnlyList<string> arguments,
         TimeSpan timeout,
         string? workingDirectory = null,
-        Func<CancellationToken, Task>? watchdog = null)
+        Func<CancellationToken, Task>? watchdog = null,
+        byte[]? standardInput = null)
     {
-        using var process = Start(fileName, arguments, workingDirectory);
+        using var process = Start(fileName, arguments, workingDirectory, standardInput != null);
 
         var stdout = ReadAsync(process.StandardOutput);
         var stderr = ReadAsync(process.StandardError);
 
         using var stop = new CancellationTokenSource(timeout);
         var guard = watchdog == null ? Task.CompletedTask : GuardAsync(watchdog, stop);
+        var input = standardInput == null ? Task.CompletedTask : WriteAsync(process, standardInput, stop.Token);
         var timedOut = false;
 
         try
@@ -44,6 +46,7 @@ internal static class ProcessRunner
 
         await stop.CancelAsync();
         await guard;
+        await input;
 
         var output = await DrainAsync(stdout);
         var error = await DrainAsync(stderr);
@@ -53,11 +56,12 @@ internal static class ProcessRunner
 
     #region Internals
 
-    private static Process Start(string fileName, IReadOnlyList<string> arguments, string? workingDirectory)
+    private static Process Start(string fileName, IReadOnlyList<string> arguments, string? workingDirectory, bool redirectInput)
     {
         var startInfo = new ProcessStartInfo
         {
             FileName = fileName,
+            RedirectStandardInput = redirectInput,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
 
@@ -79,6 +83,22 @@ internal static class ProcessRunner
         }
 
         return Process.Start(startInfo) ?? throw new InvalidOperationException($"не удалось запустить {fileName}");
+    }
+
+    private static async Task WriteAsync(Process process, byte[] input, CancellationToken token)
+    {
+        try
+        {
+            await using var stream = process.StandardInput.BaseStream;
+            await stream.WriteAsync(input, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (IOException)
+        {
+            // Процесс может завершиться до чтения всего ввода.
+        }
     }
 
     private static async Task<string> ReadAsync(StreamReader reader)

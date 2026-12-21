@@ -82,6 +82,18 @@ internal record VideoStoryboard(byte[] Image, string Description)
             }
 
             var audio = await AudioAnalysis.AnalyzeAsync(pcm, models, sounds);
+            if (sounds && AppConfig.MediaSettings.RecognizeMusic)
+            {
+                try
+                {
+                    audio = audio with { Sample = await MusicSample.ExtractAsync(pcm, audio, range.Start) };
+                }
+                catch (Exception ex)
+                {
+                    BotLogger.Warning("Не удалось выделить фрагмент музыки ({ErrorType})", ex.GetType().Name);
+                }
+            }
+
             return audio with
             {
                 Cues = [.. audio.Cues.Select(cue => cue with

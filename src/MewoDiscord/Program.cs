@@ -237,7 +237,7 @@ internal class Program
             }
             catch (Exception ex)
             {
-                BotLogger.Error("Не удалось выполнить этап запуска «{Step}»: {ErrorType}", step, ex.GetType().Name);
+                BotLogger.ReportFailure(FailureKind.Startup, "Не удалось выполнить этап запуска «{Step}»: {ErrorType}", step, ex.GetType().Name);
             }
             finally
             {
@@ -250,11 +250,26 @@ internal class Program
     {
         var context = new SocketInteractionContext(_client!, interaction);
 
-        var result = await _interactions!.ExecuteCommandAsync(context, services: null);
-
-        if (!result.IsSuccess)
+        string reason;
+        try
         {
-            BotLogger.Error("Команда не выполнена ({Error}), взаимодействие {Id}", result.Error?.ToString() ?? "неизвестно", interaction.Id);
+            var result = await _interactions!.ExecuteCommandAsync(context, services: null);
+            if (result.IsSuccess)
+            {
+                return;
+            }
+
+            reason = result.Error?.ToString() ?? "неизвестно";
+        }
+        catch (Exception ex)
+        {
+            reason = ex.GetType().Name;
+        }
+
+        BotLogger.ReportFailure(FailureKind.Interaction, "Команда не выполнена ({Error}), взаимодействие {Id}", reason, interaction.Id);
+        if (!interaction.HasResponded && interaction is not SocketAutocompleteInteraction)
+        {
+            await interaction.RespondAsync(embed: BotEmbeds.Error(BotMessages.InteractionFailed()), ephemeral: true);
         }
     }
 

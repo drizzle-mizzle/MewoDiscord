@@ -149,7 +149,7 @@ public static class ChannelRenameWatcher
 
                 if (!settled)
                 {
-                    BotLogger.Warning("Канал {ChannelId}: имя не восстановлено за {Max} попыток", channelId, MaxAttempts);
+                    BotLogger.ReportFailure(FailureKind.Voice, "Канал {ChannelId}: имя не восстановлено за {Max} попыток", channelId, MaxAttempts);
                 }
             }
         }
@@ -158,7 +158,7 @@ public static class ChannelRenameWatcher
         }
         catch (Exception ex)
         {
-            BotLogger.Error("Переименование канала {ChannelId} остановлено: {ErrorType}", channelId, ex.GetType().Name);
+            BotLogger.ReportFailure(FailureKind.Voice, "Переименование канала {ChannelId} остановлено: {ErrorType}", channelId, ex.GetType().Name);
         }
         finally
         {

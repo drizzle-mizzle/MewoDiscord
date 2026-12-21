@@ -8,6 +8,9 @@ internal record AudioCue(double Start, double End, string Text, bool Sound = fal
 
 internal record AudioAnalysis(string Status, AudioCue[] Cues)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal MusicSample? Sample { get; init; }
+
     internal static readonly AudioAnalysis Unavailable = new("unavailable", []);
 
     internal static async Task<AudioAnalysis> AnalyzeAsync(string pcm, string models, bool sounds)

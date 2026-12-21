@@ -27,56 +27,60 @@ public static class XPostClient
     public static string BuildPostUrl(string author, string statusId) =>
         string.Format(PostUrlFormat, author, statusId);
 
-    public static async Task<SocialPost?> TryGetPostAsync(string statusId, ulong maxBytes)
-    {
-        var ladder = await TryGetLadderAsync(statusId);
+    public static async Task<SocialPost?> TryGetPostAsync(string statusId, ulong maxBytes) =>
+        (await FetchPreviewAsync(statusId, maxBytes)).Post;
 
-        return ladder == null ? null : await PickQualityAsync(ladder, maxBytes);
+    internal static async Task<PostMediaHandler.FetchResult> FetchPreviewAsync(
+        string statusId, ulong maxBytes, HttpClient? client = null)
+    {
+        var (ladder, failure) = await LookupAsync(statusId, client ?? SocialMediaHttp.Http, CancellationToken.None);
+        return new(ladder == null ? null : await PickQualityAsync(ladder, maxBytes), failure);
     }
 
-    internal static async Task<LadderPost?> TryGetLadderAsync(string statusId, CancellationToken token = default)
+    internal static async Task<LadderPost?> TryGetLadderAsync(string statusId, CancellationToken token = default) =>
+        (await LookupAsync(statusId, SocialMediaHttp.Http, token)).Post;
+
+    private static async Task<(LadderPost? Post, string? Failure)> LookupAsync(
+        string statusId, HttpClient client, CancellationToken token)
     {
         var url = string.Format(SyndicationUrlFormat, statusId, BuildToken(statusId));
-
-        try
+        var primary = await ReadAsync(url, ParsePost);
+        if (primary.Post != null || token.IsCancellationRequested)
         {
-            var json = await SocialMediaHttp.Http.GetStringAsync(url, token);
-            var post = ParsePost(json);
+            return primary;
+        }
 
-            if (post != null)
+        BotLogger.Information("Пост X {Id}, Syndication — {Reason}. Запрашиваю FxTwitter", statusId, primary.Failure!);
+        var fallback = await ReadAsync(string.Format(FxApiUrlFormat, statusId), ParseFxPost);
+        if (fallback.Post != null)
+        {
+            return fallback;
+        }
+
+        var failure = $"Syndication — {primary.Failure}, FxTwitter — {fallback.Failure}";
+        BotLogger.Warning("Не удалось получить пост X {Id}. {Reason}", statusId, failure);
+        return (null, failure);
+
+        async Task<(LadderPost? Post, string? Failure)> ReadAsync(string address, Func<string, LadderPost?> parse)
+        {
+            try
             {
-                return post;
+                var json = await client.GetStringAsync(address, token);
+                var post = parse(json);
+                return (post, post == null ? "нет данных о посте" : null);
             }
-
-            BotLogger.Warning("Syndication не вернул пост X {Id}, резервный источник — FxTwitter", statusId);
-        }
-        catch (Exception ex)
-        {
-            BotLogger.Warning(
-                "Запрос поста X {Id} к Syndication завершился ошибкой {ErrorType}", statusId, ex.GetType().Name);
-        }
-
-        return token.IsCancellationRequested ? null : await TryGetFxPostAsync(statusId, token);
-    }
-
-    private static async Task<LadderPost?> TryGetFxPostAsync(string statusId, CancellationToken token)
-    {
-        try
-        {
-            var json = await SocialMediaHttp.Http.GetStringAsync(string.Format(FxApiUrlFormat, statusId), token);
-            var post = ParseFxPost(json);
-
-            if (post == null)
+            catch (HttpRequestException ex) when (ex.StatusCode is { } status)
             {
-                BotLogger.Warning("FxTwitter не вернул пост X {Id}", statusId);
+                return (null, $"HTTP {(int)status}");
             }
-
-            return post;
-        }
-        catch (Exception ex)
-        {
-            BotLogger.Warning("Не удалось получить пост X {Id} через FxTwitter: {ErrorType}", statusId, ex.GetType().Name);
-            return null;
+            catch (OperationCanceledException)
+            {
+                return (null, "истекло время ожидания");
+            }
+            catch (Exception ex)
+            {
+                return (null, ex.GetType().Name);
+            }
         }
     }
 

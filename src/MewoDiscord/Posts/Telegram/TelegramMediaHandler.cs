@@ -16,14 +16,15 @@ public static partial class TelegramMediaHandler
         "telegram",
         BotMessages.TelegramFooter,
         () => BotEmotes.Telegram,
-        BotMessages.TelegramTooBig);
+        BotMessages.TelegramTooBig,
+        PreviewFailed: BotMessages.TelegramPreviewFailed);
 
     public static void HandleInBackground(SocketUserMessage message)
     {
         var requests = FindLinks(message.Content)
             .Select(link => new PostMediaHandler.PostRequest(
                 TelegramPostClient.BuildPostUrl(link.Channel, link.PostId),
-                _ => TelegramPostClient.TryGetPostAsync(link.Channel, link.PostId)))
+                async _ => new(await TelegramPostClient.TryGetPostAsync(link.Channel, link.PostId))))
             .ToList();
 
         PostMediaHandler.HandleInBackground(message, requests, _style);

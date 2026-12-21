@@ -27,7 +27,7 @@ internal static class StateFiles
         }
         catch (Exception ex)
         {
-            BotLogger.Error("Ошибка записи {What}: {Message}", what, ex.Message);
+            BotLogger.ReportFailure(FailureKind.Storage, "Ошибка записи {What} ({ErrorType})", what, ex.GetType().Name);
             return false;
         }
     }

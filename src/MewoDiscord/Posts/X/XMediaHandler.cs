@@ -18,14 +18,15 @@ public static partial class XMediaHandler
         BotMessages.XFooter,
         () => BotEmotes.X,
         BotMessages.XTooBig,
-        XTranslationHandler.RegisterAsync);
+        XTranslationHandler.RegisterAsync,
+        BotMessages.XPreviewFailed);
 
     public static void HandleInBackground(SocketUserMessage message)
     {
         var requests = FindLinks(message.Content)
             .Select(link => new PostMediaHandler.PostRequest(
                 XPostClient.BuildPostUrl(link.Author, link.StatusId),
-                limit => XPostClient.TryGetPostAsync(link.StatusId, limit)))
+                limit => XPostClient.FetchPreviewAsync(link.StatusId, limit)))
             .ToList();
 
         PostMediaHandler.HandleInBackground(message, requests, Style);

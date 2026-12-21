@@ -340,7 +340,7 @@ public static class XTranslationHandler
         }
         catch (Exception ex)
         {
-            BotLogger.Warning("Не удалось сообщить о результате перевода {MessageId}: {Message}", message.Id, ex.Message);
+            BotLogger.ReportFailure(FailureKind.Delivery, "Не удалось сообщить о результате перевода {MessageId} ({ErrorType})", message.Id, ex.GetType().Name);
         }
     }
 

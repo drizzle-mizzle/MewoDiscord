@@ -31,9 +31,14 @@ public static partial class PostMediaHandler
         Func<string> Footer,
         Func<Emote?> Icon,
         Func<string, string, string> TooBig,
-        Func<PostSentMessage, Task>? OnSentAsync = null);
+        Func<PostSentMessage, Task>? OnSentAsync = null,
+        Func<string, string>? PreviewFailed = null);
 
-    public record PostRequest(string Url, Func<ulong, Task<SocialPost?>> FetchAsync);
+    public record FetchResult(SocialPost? Post, string? Failure = null);
+
+    public record PostRequest(string Url, Func<ulong, Task<FetchResult>> FetchAsync);
+
+    internal record BatchResult(int Sent, string Notice, string Diagnostic);
 
     public record PostSentMessage(
         IUserMessage Message,
@@ -57,33 +62,28 @@ public static partial class PostMediaHandler
 
         BackgroundTasks.Run(async () =>
         {
-            var sent = 0;
-
+            var limit = DiscordLimits.UploadLimit(message, FallbackUploadLimit);
+            BatchResult result;
             await _slots.WaitAsync();
-
             try
             {
-                foreach (var request in requests)
-                {
-                    try
-                    {
-                        if (await HandleRequestAsync(message, request, style))
-                        {
-                            sent++;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        BotLogger.Error("Ошибка обработки ссылки в сообщении {Id}: {ErrorType}", message.Id, ex.GetType().Name);
-                    }
-                }
+                result = await ProcessAsync(requests, style, limit,
+                    (request, post) => SendPostAsync(message, request, style, post, limit));
             }
             finally
             {
                 _slots.Release();
             }
 
-            if (ShouldSuppressEmbeds(sourceText, requests.Count, sent))
+            if (result.Notice.Length > 0)
+            {
+                var kind = style.Slug == "x" ? FailureKind.XPreview : FailureKind.TelegramPreview;
+                BotLogger.ReportFailure(kind, "Не удалось показать превью {Service} в сообщении {MessageId}. {Reason}",
+                    style.Footer(), message.Id, result.Diagnostic);
+                await Media.MediaReply.SendEmbedAsync(message, BotEmbeds.Warning(result.Notice));
+            }
+
+            if (ShouldSuppressEmbeds(sourceText, requests.Count, result.Sent))
             {
                 await SuppressSourceEmbedsAsync(message, sourceText);
             }
@@ -95,16 +95,59 @@ public static partial class PostMediaHandler
         requested > 0 && sent == requested &&
         HttpLinkStartRegex().Count(content) == requested && YoutubeLinks.FirstVideoId(content) == null;
 
-    private static async Task<bool> HandleRequestAsync(SocketUserMessage message, PostRequest request, PostStyle style)
+    internal static async Task<BatchResult> ProcessAsync(
+        IReadOnlyList<PostRequest> requests, PostStyle style, ulong limit, Func<PostRequest, SocialPost, Task<bool>> send)
     {
-        var uploadLimit = DiscordLimits.UploadLimit(message, FallbackUploadLimit);
-        var post = await request.FetchAsync(uploadLimit);
-
-        if (post == null || post.Media.Count == 0)
+        var sent = 0;
+        var notices = new List<string>();
+        var diagnostics = new List<string>();
+        for (var i = 0; i < requests.Count; i++)
         {
-            return false;
+            var request = requests[i];
+            string reason;
+            try
+            {
+                var result = await request.FetchAsync(limit);
+                if (result.Post == null)
+                {
+                    reason = result.Failure ?? "пост недоступен";
+                }
+                else if (result.Post.Media.Count == 0)
+                {
+                    continue;
+                }
+                else if (await send(request, result.Post))
+                {
+                    sent++;
+                    continue;
+                }
+                else
+                {
+                    reason = "не удалось скачать вложения";
+                }
+            }
+            catch (Exception ex)
+            {
+                reason = ex.GetType().Name;
+            }
+
+            if (style.PreviewFailed != null)
+            {
+                notices.Add(style.PreviewFailed(request.Url));
+                diagnostics.Add($"№{i + 1} — {reason}");
+            }
+            else
+            {
+                BotLogger.Warning("Не удалось показать пост {Service} ({Reason})", style.Slug, reason);
+            }
         }
 
+        return new(sent, string.Join('\n', notices), string.Join(" / ", diagnostics));
+    }
+
+    private static async Task<bool> SendPostAsync(
+        SocketUserMessage message, PostRequest request, PostStyle style, SocialPost post, ulong uploadLimit)
+    {
         var attachments = new List<FileAttachment>();
         var fileNames = new List<string>();
         var oversized = new List<string>();

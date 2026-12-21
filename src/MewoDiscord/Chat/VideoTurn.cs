@@ -6,12 +6,13 @@ using MewoDiscord.Media.Analysis;
 
 namespace MewoDiscord.Chat;
 
-internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previous, HttpClient? client = null, VideoCache? cache = null)
+internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previous, HttpClient? client = null, VideoCache? cache = null, MusicRecognizer? music = null)
 {
     private readonly List<(VideoSource Source, ChatMediaFile Attachment, byte[]? Content)> _new = [];
     private readonly VideoDownloadBudget _downloads = new();
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
     private readonly List<string> _notes = [];
+    private bool _musicChecked;
 
     internal VideoContext? Current { get; private set; } = previous;
 
@@ -203,7 +204,25 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
         }
 
         header.Append($"\n[video analysis: {view.Summary}]");
+        if (view.Sample is { } sample)
+        {
+            header.Append(await MusicNoteAsync(sample));
+        }
+
         _notes.Add(header.ToString());
+    }
+
+    internal async Task<string> MusicNoteAsync(MusicSample sample)
+    {
+        if (_musicChecked)
+        {
+            return string.Empty;
+        }
+
+        _musicChecked = true;
+        var track = await (music ?? MusicRecognizer.Shared).IdentifyAsync(sample);
+        return track == null ? string.Empty :
+            $"\n[music match {VideoStoryboard.Time(sample.Start)}–{VideoStoryboard.Time(sample.End)}: {track}]";
     }
 
     internal async Task<string?> DownloadAsync(VideoSource source, ChatMediaFile item, string path, long limit, byte[]? content)

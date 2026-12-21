@@ -63,7 +63,7 @@ public static class CommonEvents
             }
             catch (Exception ex)
             {
-                BotLogger.Error(ex, "Подписчик общих событий упал: {Message}", ex.Message);
+                BotLogger.ReportFailure(FailureKind.Voice, "Ошибка доставки голосового события ({ErrorType})", ex.GetType().Name);
             }
         }
     }

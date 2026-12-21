@@ -105,7 +105,8 @@ public static partial class ChatGptSessionHandler
             }
             catch (Exception ex)
             {
-                BotLogger.Error("Ошибка продолжения медиа-сессии {Anchor}: {ErrorType}", session.AnchorMessageId, ex.GetType().Name);
+                BotLogger.ReportFailure(FailureKind.Action, "Ошибка обработки медиа в сообщении {Id} ({ErrorType})", message.Id, ex.GetType().Name);
+                await MediaReply.SendEmbedAsync(message, BotEmbeds.Error(BotMessages.MediaFailed()));
             }
         });
     }
@@ -120,7 +121,8 @@ public static partial class ChatGptSessionHandler
             }
             catch (Exception ex)
             {
-                BotLogger.Error("Ошибка хода ChatGPT {Id}: {ErrorType}", entry.Id, ex.GetType().Name);
+                BotLogger.ReportFailure(FailureKind.Chat, "Ошибка ответа ChatGPT на сообщение {Id} ({ErrorType})", message.Id, ex.GetType().Name);
+                await ReplyAsync(message.Channel, message.Id, BotEmbeds.Error(BotMessages.ChatGptInterrupted()));
             }
         });
     }
@@ -250,6 +252,8 @@ public static partial class ChatGptSessionHandler
 
         if (reply.Text.Length == 0 && reply.Images.Count == 0)
         {
+            BotLogger.ReportFailure(FailureKind.Chat, "ChatGPT не ответил на сообщение {Id} ({Reason})",
+                referenceMessageId, reply.Unauthorized ? "нет авторизации" : "нет результата");
             var error = reply.Unauthorized
                 ? BotMessages.ChatGptNotAuthorized()
                 : BotMessages.ChatGptRequestFailed();
@@ -410,7 +414,7 @@ public static partial class ChatGptSessionHandler
         }
         catch (Exception ex)
         {
-            BotLogger.Error("ChatGPT: не удалось отправить ответ: {Message}", ex.Message);
+            BotLogger.ReportFailure(FailureKind.Delivery, "Не удалось отправить ответ ChatGPT на сообщение {Id} ({ErrorType})", referenceMessageId, ex.GetType().Name);
             return null;
         }
     }

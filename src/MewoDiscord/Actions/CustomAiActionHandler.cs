@@ -5,6 +5,7 @@ using MewoDiscord.Chat;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
+using MewoDiscord.Media;
 using MewoDiscord.Posts.YouTube;
 
 namespace MewoDiscord.Actions;
@@ -114,7 +115,9 @@ public static class CustomAiActionHandler
             }
             catch (Exception ex)
             {
-                BotLogger.Error("Ошибка выполнения действия {Id}: {ErrorType}", context.Action.Id, ex.GetType().Name);
+                BotLogger.ReportFailure(FailureKind.Action, "Ошибка действия для сообщения {MessageId} ({ErrorType})",
+                    context.Message.Id, ex.GetType().Name);
+                await MediaReply.SendEmbedAsync(context.Message, BotEmbeds.Error(BotMessages.MediaFailed()));
             }
         });
     }

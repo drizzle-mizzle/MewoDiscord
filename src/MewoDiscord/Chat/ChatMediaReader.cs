@@ -35,6 +35,11 @@ internal sealed class ChatMediaReader(ChatMediaResolver resolver, VideoTurn vide
 
         foreach (var item in items.Where(item => item.Preview && !hasVideo))
         {
+            if (item.Available && item.Video && videos.Register(media.MessageId, item, quoted))
+            {
+                continue;
+            }
+
             await ReadFileAsync(media.MessageId, item, quoted);
         }
     }
