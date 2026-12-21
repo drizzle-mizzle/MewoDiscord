@@ -157,6 +157,67 @@ public class HistoryMediaTests
         }
     }
 
+    [Theory]
+    [InlineData(10, 1)]
+    [InlineData(12, 2)]
+    [InlineData(13, 2)]
+    public async Task ПоискКартинокЗаПределамиНовойСессииСразуДобавляетКоллажиИСсылки(int images, int sheets)
+    {
+        if (Environment.GetEnvironmentVariable("MEWO_TEST_FFMPEG") != "1")
+        {
+            return;
+        }
+
+        const string query = "<@123> найди в этом канале картинку с пивом мотор";
+        var png = await SampleAsync("png");
+        var handler = new Handler(_ => png);
+        using var http = new HttpClient(handler);
+        var pages = 0;
+        var history = new ChannelHistory(1, 2, 220, 221, 160, (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException(), client: http, query: query)
+        {
+            ImagePage = (before, count) =>
+            {
+                pages++;
+                Assert.Equal(100, count);
+                var items = Enumerable.Range(1, 220).Select(i => (ulong)i).Where(i => i < before)
+                    .OrderDescending().Take(count).Select(i => new ChatMedia(i, i <= (ulong)images
+                        ? [new(1, "https://cdn.discordapp.com/a.mp4", "a.mp4", "video/mp4"),
+                           new(2, $"https://cdn.discordapp.com/{i}.png?secret", "a.png", "image/png", 100)]
+                        : [], null, false));
+                return Task.FromResult<IReadOnlyList<ChatMedia>>([.. items]);
+            }
+        };
+        var tools = new ChatTools(null, history);
+        var turn = new ChatTurn("user", query, []);
+        var prepared = Assert.Single((await tools.PrepareAsync([turn]))!);
+        Assert.Equal(3, pages);
+        var loaded = Math.Min(12, images);
+        var last = images - loaded + 1;
+        Assert.Equal(loaded, handler.Downloads);
+        Assert.Equal(sheets, prepared.ImageDataUrls.Count);
+        Assert.Contains("messages scanned: 220", prepared.Text);
+        Assert.Contains($"images loaded: {loaded}", prepared.Text);
+        Assert.Contains(images > loaded ? "partial; scan: image limit" : "complete; scan: complete", prepared.Text);
+        Assert.Contains($"[tile {(sheets == 1 ? 10 : 2)}: {last}:2]", prepared.Text);
+        Assert.Contains($"[link: https://discord.com/channels/1/2/{last}]", prepared.Text);
+        Assert.DoesNotContain("secret", prepared.Text);
+        Assert.DoesNotContain("search_images", tools.Available());
+        Assert.Equal(160, history.Remaining);
+        Assert.Equal(10, history.Lookups);
+        Assert.Equal(12 - loaded, history.ImageSlots);
+        Assert.Equal(2 - sheets, history.Sheets);
+        Assert.Equal(loaded, history.Sources.Count);
+        Assert.Contains("message unavailable", await history.ReadMessagesAsync(["1"]));
+        Assert.Equal(prepared.Text, Assert.Single(tools.WithResults([turn])).Text);
+        if (sheets == 1)
+        {
+            var zoom = await tools.ExecuteAsync("inspect_images", """{"files":["1:2"]}""");
+            Assert.Single(zoom.ImageDataUrls);
+            Assert.Contains("[tile 1: 1:2]", zoom.Text);
+        }
+    }
+
     private static ChannelHistory History(HttpClient client)
     {
         var messages = Enumerable.Range(11, 4).Select(n => (ulong)n).Select(id =>

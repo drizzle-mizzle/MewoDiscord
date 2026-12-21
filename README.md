@@ -94,9 +94,15 @@ approximate after restarts and long gaps. The model can request earlier messages
 pages of 20, read individual messages and select images, GIFs or videos. Up to ten
 images fit on one numbered sheet. A single image can be requested for closer inspection.
 
+Ask `Найди в этом канале картинку с пивом «Мотор»` to look for an image posted
+before the current session. Mewo scans up to 1,000 messages in this channel, newest
+first, and sends up to 12 images in two numbered sheets to the model. The scan
+uses a shared 20 MiB download budget. Ask for a specific period to narrow the
+search. Matches link back to the original Discord message.
+
 Both the requester and Mewo need Read Message History. Ordinary browsing stays in
 the current channel and starts at session creation or the last saved bot reply
-for older sessions. Direct replies and explicit time ranges can reach earlier messages.
+for older sessions. Direct replies, image searches and explicit time ranges can reach earlier messages.
 Requested pages go to the AI provider for this turn. Selected media previews and
 source references stay in the session history.
 

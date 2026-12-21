@@ -179,6 +179,8 @@ public class ChatGptClientTests(ITestOutputHelper testOutputHelper)
         var prompt = ChatGptClient.BuildSystemPrompt("REAL NEKO");
 
         Assert.Contains("Тебя зовут REAL NEKO", prompt);
+        Assert.Contains("о себе в мужском роде", prompt);
+        Assert.Contains("search_images", prompt);
         Assert.Contains("[quotes имя:", prompt);
         Assert.Contains("@имя", prompt);
 

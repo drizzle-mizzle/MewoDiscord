@@ -113,6 +113,7 @@ public static partial class ChatGptClient
             """{"type":"object","properties":{}}"""),
         ["read_messages"] = ("Read specific Discord messages in this channel, including file names and exact message links. Use string IDs.",
             """{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5}},"required":["ids"]}"""),
+        ["search_images"] = ("Search this channel for pictures, including messages before this session. Returns numbered sheets with Discord message links. Uses the requested period when given. Once per turn.", NoParameters),
         ["inspect_images"] = ("View 1-10 images together, in one numbered sheet. Each file is 'messageID:fileNumber', 1-based. Select one for detail.",
             """{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":10}},"required":["files"]}"""),
         ["open_video"] = ("Analyze a video or GIF from channel history. File is 'messageID:fileNumber', 1-based. Makes this video active.",

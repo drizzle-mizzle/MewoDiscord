@@ -61,6 +61,12 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     internal async Task<IReadOnlyList<ChatTurn>?> PrepareAsync(IReadOnlyList<ChatTurn> turns)
     {
         Start(turns);
+        if (history?.DirectImageSearch == true && Available().Contains("search_images"))
+        {
+            await ExecuteAsync("search_images", "{}");
+            return WithResults(turns);
+        }
+
         if (history?.Reports == null || !history.CanReadPeriod || !ChannelReports.IsDirectSummary(history.Query))
         {
             return turns;
@@ -167,6 +173,11 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
         if (_budget.Available(true) > 0)
         {
+            if (history?.CanSearchImages == true && _remaining >= 4096)
+            {
+                yield return "search_images";
+            }
+
             if (history?.CanInspect == true)
             {
                 yield return "inspect_images";
@@ -200,6 +211,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             var args = json.RootElement;
             string[] Strings(string key) => [.. args.GetProperty(key).EnumerateArray().Select(value => value.GetString() ?? "")];
 
+            _requiresHistory |= name == "search_images";
             var summary = history?.CanReadPeriod == true && history.Query.Contains("сводк", StringComparison.OrdinalIgnoreCase);
             var reportBytes = _remaining - 64;
             var ids = name is "channel_stats" or "summarize_channels" && args.TryGetProperty("ids", out _) ? Strings("ids") : [];
@@ -222,6 +234,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
                 "read_period" => new("user", await history!.ReadPeriodAsync(_remaining - 64), []),
                 "read_history" => new("user", await history!.ReadPageAsync(), []),
                 "read_messages" => new("user", await history!.ReadMessagesAsync(Strings("ids")), []),
+                "search_images" => await history!.SearchImagesAsync(_budget),
                 "inspect_images" => await history!.InspectAsync(Strings("files"), _budget),
                 "open_video" when await history!.FileAsync(args.GetProperty("file").GetString() ?? "") is { } source =>
                     await videos!.OpenAsync(source.Message.Media, source.File, _budget),
@@ -242,7 +255,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
         result = result with { Text = text.Length < result.Text.Length ? text + "\n[truncated: context limit]" : text };
         TrackOperation(name, result, text.Length < result.Text.Length);
         _results.Add(result);
-        if (name is "inspect_images" or "open_video" or "inspect_video" or "identify_music")
+        if (name is "search_images" or "inspect_images" or "open_video" or "inspect_video" or "identify_music")
         {
             _inspections.Add(result);
         }

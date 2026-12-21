@@ -66,11 +66,12 @@ internal sealed partial class ChatTools
             "[history exhausted]" => "history_exhausted",
             "[image selection exceeds limit]" => "limit",
             "[message unavailable]" or "[file unavailable]" or "[video unavailable]" or "[images unavailable]" => "source_unavailable",
-            "[period unavailable]" or "[report unavailable]" or "[music lookup unavailable]" => "unavailable",
+            "[image search unavailable]" or "[period unavailable]" or "[report unavailable]" or "[music lookup unavailable]" => "unavailable",
             _ when name == "identify_music" => result.Text.Contains("[music match unavailable]", StringComparison.Ordinal)
                 ? "no_match" : result.Text.Contains("[music match ", StringComparison.Ordinal) ? "match" : "invalid_arguments",
             _ when name is "open_video" or "inspect_video" && result.ImageDataUrls.Count == 0 => "no_frames",
             _ when first.StartsWith("[select ", StringComparison.Ordinal) => "invalid_arguments",
+            _ when name == "search_images" && history?.ImageSearchPartial == true => "partial_coverage",
             _ when truncated || name == "read_period" && history?.PartialCoverage != null => "partial_coverage",
             _ => "ok"
         };
@@ -126,6 +127,7 @@ internal sealed partial class ChatTools
         line.StartsWith("[files:", StringComparison.Ordinal) || line.StartsWith("[quoted files:", StringComparison.Ordinal) ||
         line.StartsWith("[images:", StringComparison.Ordinal) || line.StartsWith("[quoted images:", StringComparison.Ordinal) ||
         line.StartsWith("[duration:", StringComparison.Ordinal) || line.StartsWith("[music match ", StringComparison.Ordinal) ||
+        line.StartsWith("[image search:", StringComparison.Ordinal) || line.StartsWith("[image sheet ", StringComparison.Ordinal) ||
         line.StartsWith("[tile ", StringComparison.Ordinal) || line.StartsWith("[source:", StringComparison.Ordinal) ||
         line.StartsWith("[video:", StringComparison.Ordinal) || line.StartsWith("[quoted video:", StringComparison.Ordinal) ||
         line.StartsWith("[post:", StringComparison.Ordinal) || line.StartsWith("[quoted post:", StringComparison.Ordinal) ||
