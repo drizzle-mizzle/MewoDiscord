@@ -50,7 +50,7 @@ Discord bot for a small friend server. Built with .NET 10.0 and [Discord.NET](ht
 - **Custom AI actions** — a ping can mean "do it", not just "talk". A cheap system gate runs first
   (no network), then a per-action prompt goes to a cheap instant model that answers yes or no; the first
   action that hits takes over. Actions are flat ini files in `Files/custom_ai_actions/`, one per file,
-  each paired with a processor. The one shipped today edits a mentioned user's avatar: it downloads the
+  each paired with a processor. One action edits a mentioned user's avatar. It downloads the
   picture, opens a regular ChatGPT session around it and asks for the edit, so follow-up tweaks are
   ordinary replies. A second action does mechanical media work — trimming, cropping,
   resizing and format changes — where the model only translates the phrasing into a typed plan and
@@ -104,11 +104,12 @@ tweaked without a restart. `UseChatGpt` is the exception — it is read once at 
 
 ## Commands
 
-All commands require the Administrator permission, except `/chatgpt new` and `/chatgpt sessions`,
-which are open to everyone.
+Everyone can use `/help` and, when ChatGPT is enabled, `/chatgpt new` and `/chatgpt sessions`.
+All other commands require the Administrator permission.
 
 | Command | Description |
 |---|---|
+| `/help` | Show the available features and examples in a private reply |
 | `/purge by-count` | Delete the last N messages (1–100), optionally only from one user |
 | `/purge by-time` | Delete messages in a `yyyy-MM-dd HH:mm` range, optionally only from one user |
 | `/say` | Post a message as the bot |
@@ -123,26 +124,29 @@ messages were skipped for that reason.
 
 ## Tests
 
+Run the self-contained tests from the repository root with the shared
+[offline filter](src/MewoDiscord.Tests/offline.runsettings).
+
 ```bash
-cd src
-dotnet test --filter "FullyQualifiedName~Regex_|FullyQualifiedName~Store_|FullyQualifiedName~Telegram_|FullyQualifiedName~Watcher_|FullyQualifiedName~Gpt_|FullyQualifiedName~Messages_|FullyQualifiedName~Action_|FullyQualifiedName~Mentions_|FullyQualifiedName~Media_"
+dotnet test src/MewoDiscord.Tests -c Release --settings src/MewoDiscord.Tests/offline.runsettings
 ```
 
-The `Regex_*` (profanity filter), `Store_*` (channel-name database), `Telegram_*` (widget parsing and
-link detection), `Watcher_*` (channel rename decisions), `Gpt_*` (ChatGPT client and session database),
-`Messages_*` (message file parsing), `Action_*` (custom action files), `Mentions_*` (mention translation)
-and `Media_*` (ffmpeg arguments, yt-dlp format selection, compression math, YouTube link recognition
-and YouTube preview parsing)
-tests are self-contained and need no network — neither ffmpeg nor yt-dlp is ever launched. The `АИ_Гпт*`
-tests talk to a running CLIProxyAPI; the remaining `АИ_*` ones target the dormant OpenRouter code and
-only work if its sections are restored to `config.ini`.
+These tests include X translations and voice event delivery. They use local fixtures and do not
+launch ffmpeg or yt-dlp. An unfiltered run also starts live `АИ_*` tests that contact CLIProxyAPI
+or require the legacy OpenRouter configuration.
 
-## Feature finalization
+## Working with Codex
 
-Before committing or pushing a feature or fix, invoke `/feature-finalize`. The project skill restores
-NuGet packages, applies and verifies `dotnet format`, builds the whole solution in Release, runs the
-self-contained tests, validates Compose and builds the real `mewo-bot` Docker image. Every failure must
-be fixed and the full cycle rerun before pushing. The same checks can be launched directly:
+[AGENTS.md](AGENTS.md) contains the project instructions. The [architecture notes](docs/architecture.md)
+explain how the handlers, sessions and media processors interact.
+
+After implementing a feature or fix, Codex should run the
+[$feature-finalize](.agents/skills/feature-finalize/SKILL.md) skill before committing or pushing.
+You can also request `$feature-finalize` explicitly. It formats the solution, verifies formatting,
+builds Release, runs the offline tests, validates Compose and builds the `mewo-bot` image.
+The full cycle must pass before publication. It needs a running Docker Engine and a local
+`cliproxy/management.env` (see [the example](cliproxy/management.example.env)).
+You can run the same checks from the repository root in Bash.
 
 ```bash
 bash .agents/skills/feature-finalize/scripts/finalize.sh

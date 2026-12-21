@@ -7,7 +7,7 @@ cd "$ROOT"
 DOTNET="${DOTNET:-dotnet}"
 DOCKER="${DOCKER:-docker}"
 SOLUTION="src/MewoDiscord.sln"
-TEST_FILTER='FullyQualifiedName~Regex_|FullyQualifiedName~Store_|FullyQualifiedName~Telegram_|FullyQualifiedName~X_|FullyQualifiedName~Watcher_|FullyQualifiedName~Gpt_|FullyQualifiedName~Messages_|FullyQualifiedName~Action_|FullyQualifiedName~Mentions_|FullyQualifiedName~Media_|FullyQualifiedName~Events_'
+TEST_SETTINGS="src/MewoDiscord.Tests/offline.runsettings"
 
 if ! command -v "$DOTNET" >/dev/null 2>&1; then
     echo "dotnet не найден. Укажите полный путь через DOTNET." >&2
@@ -37,7 +37,7 @@ printf '\n==> Release-сборка всего решения\n'
 
 printf '\n==> Автономные тесты без АИ_*\n'
 "$DOTNET" test src/MewoDiscord.Tests/MewoDiscord.Tests.csproj \
-    -c Release --no-build --no-restore --filter "$TEST_FILTER"
+    -c Release --no-build --no-restore --settings "$TEST_SETTINGS"
 
 printf '\n==> Проверка Compose и реальная сборка Docker-образа\n'
 "$DOCKER" compose config --quiet
@@ -45,5 +45,6 @@ printf '\n==> Проверка Compose и реальная сборка Docker-�
 
 printf '\n==> Проверка whitespace в Git diff\n'
 git diff --check
+git diff --cached --check
 
 printf '\nФинализация успешно завершена. Проверьте итоговый diff перед коммитом.\n'

@@ -64,7 +64,7 @@ public class ChatGptAuthClientTests(ITestOutputHelper testOutputHelper)
         const string json = """
             {"files":[
                 {"name":"codex-user.json","provider":"codex","email":"u@e.com","disabled":false,"unavailable":false},
-                {"name":"claude-x.json","provider":"claude","email":"other@e.com"},
+                {"name":"other-user.json","provider":"other","email":"other@e.com"},
                 {"name":"codex-dead.json","provider":"codex","unavailable":true,"status_message":"token expired"}
             ]}
             """;

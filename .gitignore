@@ -3,6 +3,9 @@ bin/
 obj/
 publish/
 
+## Local helpers
+__pycache__/
+
 ## Secrets
 deploy.ps1
 src/Files/config.ini
