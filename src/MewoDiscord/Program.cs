@@ -129,17 +129,6 @@ internal class Program
             CustomAiActionStore.Load();
             MediaSessionStore.Load();
             BackgroundTasks.Run(VideoCache.CleanAsync);
-
-            var ytDlpVersion = await YtDlpRunner.VersionAsync();
-
-            if (ytDlpVersion != null)
-            {
-                Log.Information("yt-dlp версии {Version}", ytDlpVersion);
-            }
-            else
-            {
-                Log.Warning("yt-dlp не найден — скачивание видео с YouTube работать не будет");
-            }
         }
 
         await _interactions.AddModulesAsync(typeof(Program).Assembly, services: null);

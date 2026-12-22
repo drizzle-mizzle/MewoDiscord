@@ -70,9 +70,6 @@ public class CustomAiActionTests
         Assert.True(CustomAiActionStore.TryParseGate("HAS_MEDIA_ATTACHED", out gate));
         Assert.Equal(CustomAiActionGate.HasMediaAttached, gate);
 
-        Assert.True(CustomAiActionStore.TryParseGate("HAS_YOUTUBE_LINK", out gate));
-        Assert.Equal(CustomAiActionGate.HasYoutubeLink, gate);
-
         Assert.False(CustomAiActionStore.TryParseGate("HAS_MAGIC", out _));
         Assert.False(CustomAiActionStore.TryParseGate(string.Empty, out _));
     }
@@ -96,7 +93,6 @@ public class CustomAiActionTests
     [Theory]
     [InlineData("edit_profile_picture", CustomAiActionGate.HasUserMention)]
     [InlineData("convert_media", CustomAiActionGate.HasMediaAttached)]
-    [InlineData("download_video", CustomAiActionGate.HasYoutubeLink)]
     public void Action_ФайлИзПоставкиВалиден(string id, CustomAiActionGate expectedGate)
     {
         var dir = AppDomain.CurrentDomain.BaseDirectory;

@@ -65,7 +65,6 @@ internal static class ProcessRunner
             RedirectStandardOutput = true,
             RedirectStandardError = true,
 
-            // Классификатор yt-dlp ожидает UTF-8 независимо от кодировки консоли.
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
             UseShellExecute = false,

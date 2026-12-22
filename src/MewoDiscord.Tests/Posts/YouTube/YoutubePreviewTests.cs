@@ -149,6 +149,20 @@ public class YoutubePreviewTests
     }
 
     [Fact]
+    public void Media_ПодПолнымЗаголовкомОстаётсяСтатистикаВидео()
+    {
+        var video = new YoutubeVideoClient.VideoInfo(Id, Title, Likes: 456, Dislikes: 17, Views: 1234, PublishedAt: null);
+        var embed = YoutubePreviewHandler.BuildEmbed(video, Title);
+
+        Assert.NotNull(embed);
+        Assert.DoesNotContain(Title, embed.Description);
+        Assert.Contains("1\u00A0234", embed.Description);
+        Assert.Contains("456", embed.Description);
+        Assert.Contains("17", embed.Description);
+        Assert.Equal("YouTube", embed.Footer?.Text);
+    }
+
+    [Fact]
     public void Media_ПолноеНазваниеТолькоКогдаПревьюЕгоОбрезало()
     {
         // Так Discord кладёт в embed длинное название: оборванным, с тремя точками

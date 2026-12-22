@@ -66,12 +66,12 @@ internal static class VideoAnalyzer
         MediaWorkspace workspace, string path, VideoSource source, string query, VideoWindow? requested, bool musicOnly = false)
     {
         var info = await FfmpegRunner.ProbeAsync(path, restrictFormats: true);
-        if (info?.Video?.Codec is "apng" or "webp" or "gif" && info.DurationSeconds <= 0)
+        if (info?.VideoCodec is "apng" or "webp" or "gif" && info.DurationSeconds <= 0)
         {
             info = info with { DurationSeconds = await AnimationDurationAsync(path) };
         }
 
-        if (info?.Video == null || !double.IsFinite(info.DurationSeconds) || info.DurationSeconds is <= 0 or > 86400 ||
+        if (info?.VideoCodec == null || !double.IsFinite(info.DurationSeconds) || info.DurationSeconds is <= 0 or > 86400 ||
             info.Width <= 0 || info.Height <= 0 || (long)info.Width * info.Height > 33554432)
         {
             return new(source, "unsupported video");
@@ -98,7 +98,7 @@ internal static class VideoAnalyzer
             ? new VideoWindow(Math.Max(0, window.Start - 3), Math.Min(duration, window.End + 3))
             : window;
         MusicSample? sample = null;
-        if (info.Audio == null)
+        if (info.AudioCodec == null)
         {
             source = source with { Audio = new AudioAnalysis("no audio track", []) };
         }

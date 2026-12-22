@@ -23,10 +23,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="..\Files\**\*" LinkBase="Files">
+    <Content Include="..\Files\**\*" Exclude="..\Files\**\*cookies.txt" LinkBase="Files">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Update="..\Files\config.ini;..\Files\youtube_cookies.txt" CopyToPublishDirectory="Never" />
+    <Content Update="..\Files\config.ini" CopyToPublishDirectory="Never" />
   </ItemGroup>
 
 </Project>

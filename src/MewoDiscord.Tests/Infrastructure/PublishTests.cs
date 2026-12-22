@@ -22,7 +22,7 @@ public class PublishTests
             File.Copy(Path.Combine(src, project), Path.Combine(projectDir.FullName, file));
             var files = temp.CreateSubdirectory("Files");
             File.WriteAllText(Path.Combine(projectDir.FullName, "devbot.ini"), "fake");
-            foreach (var name in new[] { "config.ini", "youtube_cookies.txt", "config.example.ini", "messages.ini" })
+            foreach (var name in new[] { "config.ini", "local_cookies.txt", "config.example.ini", "messages.ini" })
             {
                 File.WriteAllText(Path.Combine(files.FullName, name), "fake");
             }
@@ -46,7 +46,7 @@ public class PublishTests
             var names = json.RootElement.GetProperty("Items").GetProperty("AllPublishItemsFullPathWithTargetPath")
                 .EnumerateArray().Select(item => Path.GetFileName(item.GetProperty("TargetPath").GetString())).ToList();
             Assert.DoesNotContain("config.ini", names);
-            Assert.DoesNotContain("youtube_cookies.txt", names);
+            Assert.DoesNotContain("local_cookies.txt", names);
             Assert.DoesNotContain("devbot.ini", names);
             if (file == "MewoDiscord.csproj")
             {
@@ -65,7 +65,7 @@ public class PublishTests
     {
         var rules = File.ReadAllLines(Path.Combine(SourceDirectory(), "..", ".dockerignore"));
         Assert.Contains("src/Files/config.ini", rules);
-        Assert.Contains("src/Files/youtube_cookies.txt", rules);
+        Assert.Contains("**/*cookies.txt", rules);
         Assert.Contains("src/MewoDiscord.DevBot/", rules);
     }
 

@@ -17,7 +17,7 @@ public sealed class MediaWorkspaceTests : IDisposable
     public async Task Media_ПослеКадрированияМодельПолучаетПоследнийРезультат()
     {
         using var workspace = await AcquireAsync();
-        var info = new FfmpegRunner.MediaInfo(20, 10, 0.04, new FfmpegRunner.VideoStreamInfo("png", 20, 10, 25, 0));
+        var info = new FfmpegRunner.MediaInfo(20, 10, 0.04, VideoCodec: "png");
         var original = new ConvertMedia.LocalMedia(workspace.PathFor("orig.png"), "orig.png", info);
         var cropped = new ConvertMedia.LocalMedia(workspace.PathFor("crop.png"), "crop.png", info);
         await File.WriteAllBytesAsync(original.Path, [1]);
@@ -168,7 +168,7 @@ public sealed class MediaWorkspaceTests : IDisposable
 
         Assert.False(started);
         Assert.Null(result.FilePath);
-        Assert.Equal(BotMessages.YoutubeNoRoom(), result.Error);
+        Assert.Equal(BotMessages.MediaNoRoom(), result.Error);
     }
 
     [Theory]
@@ -185,7 +185,7 @@ public sealed class MediaWorkspaceTests : IDisposable
         });
 
         Assert.Null(result.FilePath);
-        Assert.Equal(BotMessages.YoutubeNoRoom(), result.Error);
+        Assert.Equal(BotMessages.MediaNoRoom(), result.Error);
         Assert.False(File.Exists(path));
     }
 
@@ -210,7 +210,7 @@ public sealed class MediaWorkspaceTests : IDisposable
 
         Assert.True(stopped);
         Assert.Null(result.FilePath);
-        Assert.Equal(BotMessages.YoutubeNoRoom(), result.Error);
+        Assert.Equal(BotMessages.MediaNoRoom(), result.Error);
         Assert.False(File.Exists(path));
     }
 

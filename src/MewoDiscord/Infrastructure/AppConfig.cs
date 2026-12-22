@@ -33,8 +33,6 @@ public static class AppConfig
 
     public record MediaSectionConfig(string SectionName)
     {
-        public string YtDlpPath => Get(SectionName, nameof(YtDlpPath), "yt-dlp");
-
         public string WorkDirectory
         {
             get
@@ -61,15 +59,7 @@ public static class AppConfig
 
         public string AudioModelsDirectory => Get(SectionName, nameof(AudioModelsDirectory), Path.Combine(AppContext.BaseDirectory, "models"));
 
-        public int MaxDurationMinutes => GetInt(SectionName, nameof(MaxDurationMinutes), 60);
-
-        public int DownloadTimeoutMinutes => GetInt(SectionName, nameof(DownloadTimeoutMinutes), 30);
-
         public int EncodeTimeoutMinutes => GetInt(SectionName, nameof(EncodeTimeoutMinutes), 20);
-
-        public string YoutubeCookiesFile => Get(SectionName, nameof(YoutubeCookiesFile));
-
-        public string YtDlpExtraArgs => Get(SectionName, nameof(YtDlpExtraArgs));
     }
 
     public record ChatGptSectionConfig(string SectionName)

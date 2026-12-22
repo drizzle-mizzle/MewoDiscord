@@ -4,8 +4,6 @@ using Serilog.Core;
 using Serilog.Events;
 
 using MewoDiscord.Chat.Proxy;
-using MewoDiscord.Infrastructure;
-using MewoDiscord.Media;
 
 namespace MewoDiscord.Tests.Infrastructure;
 
@@ -52,21 +50,6 @@ public class LogPrivacyTests
         });
 
         AssertNoMarker(Assert.Single(events));
-    }
-
-    [Fact]
-    public void Media_LogClassifiesFailureWithoutProcessOutput()
-    {
-        var result = new ProcessRunner.ProcessResult(1, Marker, $"Private video https://example.org/?token={Marker}", false);
-        var events = Capture(() =>
-        {
-            var failure = YtDlpRunner.ReportFailure("анализ", "abcdefghijk", result);
-            Assert.Equal(YtDlpRunner.YtDlpFailure.Private, failure);
-        });
-
-        var entry = Assert.Single(events);
-        Assert.True(entry.Properties.ContainsKey("Failure"));
-        AssertNoMarker(entry);
     }
 
     private static void AssertNoMarker(LogEvent entry)

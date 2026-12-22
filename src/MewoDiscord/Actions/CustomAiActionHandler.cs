@@ -6,7 +6,6 @@ using MewoDiscord.Chat.Proxy;
 using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
 using MewoDiscord.Media;
-using MewoDiscord.Posts.YouTube;
 
 namespace MewoDiscord.Actions;
 
@@ -78,8 +77,6 @@ public static class CustomAiActionHandler
 
         CustomAiActionGate.HasMediaAttached => HasMedia(message) || (quoted != null && HasMedia(quoted)),
 
-        CustomAiActionGate.HasYoutubeLink =>
-            YoutubeLinks.HasRequestBesidesLink(ChatGptSessionHandler.StripBotMention(message.Content, botId)),
         _ => false
     };
 

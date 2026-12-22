@@ -82,7 +82,7 @@ public static class MediaPlanParser
                 ReadInt(root, "fps"),
                 ReadBool(root, "audio"));
 
-            // Только явный {} разрешает генерацию изображения или скачивание без обработки.
+            // Только явный {} разрешает генерацию изображения.
             if (requireOperation && plan.IsEmpty && root.EnumerateObject().Any())
             {
                 return null;

@@ -6,8 +6,6 @@ public sealed class MediaWorkspace : IDisposable
 {
     public static readonly TimeSpan ConvertGrace = TimeSpan.FromSeconds(5);
 
-    public static readonly TimeSpan DownloadGrace = TimeSpan.Zero;
-
     internal const long ReserveBytes = 512L * 1024 * 1024;
 
     private const string JobsDirectory = ".mewo-jobs";

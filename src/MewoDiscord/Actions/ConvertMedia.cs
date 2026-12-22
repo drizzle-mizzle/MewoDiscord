@@ -128,7 +128,7 @@ public static class ConvertMedia
 
         if (available <= 0 || source.Size > available)
         {
-            return (null, BotMessages.YoutubeNoRoom());
+            return (null, BotMessages.MediaNoRoom());
         }
 
         var path = workspace.PathFor(stem + Path.GetExtension(source.FileName));
@@ -253,7 +253,7 @@ public static class ConvertMedia
 
     // ffprobe может сообщать ненулевую длительность одиночного кадра.
     internal static bool IsStillImage(FfmpegRunner.MediaInfo info) =>
-        info.Video != null && info.DurationSeconds < FfmpegRunner.MaxStillSeconds;
+        info.VideoCodec != null && info.DurationSeconds < FfmpegRunner.MaxStillSeconds;
 
     internal static async Task<(string? FileName, byte[]? Image, string? Error)> PrepareForModelAsync(
         MediaWorkspace workspace,

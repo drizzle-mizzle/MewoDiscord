@@ -20,10 +20,6 @@ public static class FfmpegRunner
 
     internal const int MaxClipFps = 30;
 
-    internal const int MaxDownloadWidth = 1920;
-
-    internal const int MaxDownloadFps = 60;
-
     internal const int MaxInputBytes = 25 * 1024 * 1024;
 
     private const int ProbeTimeoutSeconds = 60;
@@ -49,46 +45,23 @@ public static class FfmpegRunner
     {
         public bool IsEmpty => Format == null && Start == null && End == null
             && Crop == null && Width == null && Fps == null && !AudioOnly;
-
-        public bool IsTrimOnly => (Start != null || End != null)
-            && Format == null && Crop == null && Width == null && Fps == null && !AudioOnly;
     }
 
     public record CropBox(int X, int Y, int Width, int Height);
-
-    public record VideoStreamInfo(string Codec, int Width, int Height, double Fps, long BitrateBps);
-
-    public record AudioStreamInfo(string Codec, int Channels, int SampleRate, long BitrateBps);
 
     public record MediaInfo(
         int Width,
         int Height,
         double DurationSeconds,
-        VideoStreamInfo? Video = null,
-        AudioStreamInfo? Audio = null,
-        long SizeBytes = 0,
-        string? ContainerName = null);
+        string? VideoCodec = null,
+        string? AudioCodec = null);
 
     public record MediaLimits(double MaxSeconds, int MaxWidth, int MaxFps, int? MaxHeight = null)
     {
         public static MediaLimits Chat(string format) => format == "gif"
             ? new MediaLimits(MaxGifSeconds, MaxGifWidth, MaxGifFps)
             : new MediaLimits(MaxClipSeconds, MaxClipWidth, MaxClipFps);
-
-        public static MediaLimits Download(string format, double sourceSeconds) => format == "gif"
-            ? new MediaLimits(MaxGifSeconds, MaxGifWidth, MaxGifFps)
-            : new MediaLimits(Math.Max(sourceSeconds, 1), MaxDownloadWidth, MaxDownloadFps);
     }
-
-    public record EncodeSettings(
-        long VideoBitrateBps = 0,
-        long AudioBitrateBps = 0,
-        int Width = 0,
-        int Height = 0,
-        int Fps = 0,
-        int Colors = 0,
-        int Channels = 2,
-        bool CopyStreams = false);
 
     public record MediaResult(string? FilePath, string? FileName, string? Error, double TruncatedSeconds = 0);
 
@@ -103,7 +76,7 @@ public static class FfmpegRunner
         MediaLimits? limits = null)
     {
         var format = plan.AudioOnly
-            ? ResolveAudioFormat(plan.Format, info.Audio)
+            ? ResolveAudioFormat(plan.Format, info.AudioCodec)
             : ResolveFormat(plan.Format, displayName, info.DurationSeconds >= MaxStillSeconds);
 
         if (format == null)
@@ -144,21 +117,6 @@ public static class FfmpegRunner
         return new Clip(start, Math.Min(requested, maxSeconds), truncated ? maxSeconds : 0);
     }
 
-    public static async Task<MediaResult> EncodeAsync(
-        MediaWorkspace workspace,
-        string inputPath,
-        string outputPath,
-        string format,
-        EncodeSettings settings,
-        MediaPlan plan,
-        MediaInfo info,
-        string displayName)
-    {
-        var arguments = BuildEncodeArguments(settings, plan, info, format, inputPath, outputPath);
-
-        return await ExecuteAsync(workspace, arguments, outputPath, displayName, format);
-    }
-
     public static async Task<MediaInfo?> ProbeAsync(string path, bool restrictFormats = false)
     {
         try
@@ -169,8 +127,7 @@ public static class FfmpegRunner
                     "-v", "error",
                     .. restrictFormats ? LocalInputOptions : [],
                     "-show_entries",
-                    "stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,bit_rate,channels,sample_rate"
-                        + ":format=duration,bit_rate,format_name,size",
+                    "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate:format=duration",
                     "-of", "json",
                     path
                 ],
@@ -202,7 +159,7 @@ public static class FfmpegRunner
 
             if (available <= 0)
             {
-                return new MediaResult(null, null, BotMessages.YoutubeNoRoom());
+                return new MediaResult(null, null, BotMessages.MediaNoRoom());
             }
 
             arguments.InsertRange(arguments.Count - 1, ["-fs", available.ToString(CultureInfo.InvariantCulture)]);
@@ -216,7 +173,7 @@ public static class FfmpegRunner
                     var remaining = workspace.Measure()?.RemainingBytes;
                     if (remaining is null or <= 0)
                     {
-                        diskError = remaining == null ? BotMessages.MediaDiskUnknown() : BotMessages.YoutubeNoRoom();
+                        diskError = remaining == null ? BotMessages.MediaDiskUnknown() : BotMessages.MediaNoRoom();
                         return;
                     }
                 }
@@ -232,7 +189,7 @@ public static class FfmpegRunner
             if (diskError != null || remaining is null or < 0 || (output.Exists && output.Length >= available))
             {
                 MediaWorkspace.Delete(outputPath);
-                diskError ??= remaining == null ? BotMessages.MediaDiskUnknown() : BotMessages.YoutubeNoRoom();
+                diskError ??= remaining == null ? BotMessages.MediaDiskUnknown() : BotMessages.MediaNoRoom();
                 return new MediaResult(null, null, diskError);
             }
 
@@ -269,60 +226,30 @@ public static class FfmpegRunner
                 return null;
             }
 
-            var duration = 0d;
-            var containerBitrate = 0L;
-            var size = 0L;
-            string? container = null;
-
-            if (root.TryGetProperty("format", out var format))
-            {
-                duration = JsonRead.Number(format, "duration");
-                containerBitrate = (long)JsonRead.Number(format, "bit_rate");
-                size = (long)JsonRead.Number(format, "size");
-                container = JsonRead.Text(format, "format_name");
-            }
-
-            VideoStreamInfo? video = null;
-            AudioStreamInfo? audio = null;
+            var duration = root.TryGetProperty("format", out var format) ? JsonRead.Number(format, "duration") : 0;
+            string? videoCodec = null;
+            string? audioCodec = null;
+            var width = 0;
+            var height = 0;
 
             foreach (var stream in streams.EnumerateArray())
             {
                 var type = JsonRead.Text(stream, "codec_type");
-
-                if (video == null && IsVideoStream(stream, type))
+                if (videoCodec == null && IsVideoStream(stream, type))
                 {
-                    video = ReadVideo(stream);
+                    videoCodec = JsonRead.Text(stream, "codec_name") ?? "?";
+                    width = (int)JsonRead.Number(stream, "width");
+                    height = (int)JsonRead.Number(stream, "height");
                 }
-                else if (audio == null && type == "audio")
+                else if (audioCodec == null && type == "audio")
                 {
-                    audio = ReadAudio(stream);
+                    audioCodec = JsonRead.Text(stream, "codec_name") ?? "?";
                 }
             }
 
-            if (video == null && audio == null)
-            {
-                return null;
-            }
-
-            // Для WebM и Matroska битрейт дорожки иногда приходится оценивать по контейнеру.
-            if (containerBitrate == 0 && size > 0 && duration > 0)
-            {
-                containerBitrate = (long)(size * 8 / duration);
-            }
-
-            if (video is { BitrateBps: 0 } && containerBitrate > 0)
-            {
-                video = video with { BitrateBps = Math.Max(containerBitrate - (audio?.BitrateBps ?? 0), 0) };
-            }
-
-            return new MediaInfo(
-                video?.Width ?? 0,
-                video?.Height ?? 0,
-                duration,
-                video,
-                audio,
-                size,
-                container);
+            return videoCodec == null && audioCodec == null
+                ? null
+                : new MediaInfo(width, height, duration, videoCodec, audioCodec);
         }
         catch (JsonException)
         {
@@ -341,19 +268,6 @@ public static class FfmpegRunner
 
         return type == "video" && hasSize && ReadFrameRate(stream) > 0;
     }
-
-    private static VideoStreamInfo ReadVideo(JsonElement stream) => new(
-        JsonRead.Text(stream, "codec_name") ?? "?",
-        (int)JsonRead.Number(stream, "width"),
-        (int)JsonRead.Number(stream, "height"),
-        ReadFrameRate(stream),
-        (long)JsonRead.Number(stream, "bit_rate"));
-
-    private static AudioStreamInfo ReadAudio(JsonElement stream) => new(
-        JsonRead.Text(stream, "codec_name") ?? "?",
-        (int)JsonRead.Number(stream, "channels"),
-        (int)JsonRead.Number(stream, "sample_rate"),
-        (long)JsonRead.Number(stream, "bit_rate"));
 
     private static double ReadFrameRate(JsonElement stream)
     {
@@ -391,7 +305,7 @@ public static class FfmpegRunner
         return AllowedFormats.Contains(original) ? original : animated ? "mp4" : "png";
     }
 
-    internal static string? ResolveAudioFormat(string? requested, AudioStreamInfo? audio)
+    internal static string? ResolveAudioFormat(string? requested, string? audioCodec)
     {
         if (!string.IsNullOrWhiteSpace(requested))
         {
@@ -400,7 +314,7 @@ public static class FfmpegRunner
             return AllowedAudioFormats.Contains(wanted) ? wanted : null;
         }
 
-        return NativeContainer(audio?.Codec) ?? "mp3";
+        return NativeContainer(audioCodec) ?? "mp3";
     }
 
     private static string? NativeContainer(string? codec) => codec?.ToLowerInvariant() switch
@@ -434,11 +348,11 @@ public static class FfmpegRunner
 
         if (AllowedAudioFormats.Contains(format))
         {
-            AppendAudioOnly(arguments, format, info, bitrateBps: 0, channels: 0);
+            AppendAudioOnly(arguments, format, info.AudioCodec);
         }
         else if (format == "gif")
         {
-            AppendGif(arguments, BuildFilters(plan, info, format, caps), colors: 0);
+            AppendGif(arguments, BuildFilters(plan, info, format, caps));
         }
         else
         {
@@ -457,88 +371,6 @@ public static class FfmpegRunner
             {
                 AppendVideoTail(arguments);
             }
-        }
-
-        arguments.Add(outputPath);
-
-        return arguments;
-    }
-
-    internal static List<string> BuildEncodeArguments(
-        EncodeSettings settings,
-        MediaPlan plan,
-        MediaInfo info,
-        string format,
-        string inputPath,
-        string outputPath)
-    {
-        var clip = ResolveClip(plan, info.DurationSeconds, format == "gif" ? MaxGifSeconds : double.PositiveInfinity)
-            ?? throw new ArgumentOutOfRangeException(nameof(plan));
-        var arguments = OpenInput(clip, inputPath);
-
-        if (settings.CopyStreams)
-        {
-            arguments.AddRange(["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart"]);
-        }
-        else if (AllowedAudioFormats.Contains(format))
-        {
-            AppendAudioOnly(arguments, format, info, settings.AudioBitrateBps, settings.Channels);
-        }
-        else if (format == "gif")
-        {
-            var filters = new List<string>();
-
-            if (settings.Fps > 0)
-            {
-                filters.Add($"fps={settings.Fps}");
-            }
-
-            if (settings.Width > 0)
-            {
-                filters.Add($"scale={settings.Width}:-2:flags=lanczos");
-            }
-
-            AppendGif(arguments, filters, settings.Colors);
-        }
-        else
-        {
-            var filters = new List<string>();
-
-            if (settings.Fps > 0)
-            {
-                filters.Add($"fps={settings.Fps}");
-            }
-
-            if (settings.Width > 0 && settings.Height > 0)
-            {
-                filters.Add($"scale={settings.Width}:{settings.Height}:flags=lanczos");
-            }
-
-            arguments.AddRange(["-map", "0:v:0", "-map", "0:a:0?"]);
-
-            // Целевой битрейт нужен для расчёта размера файла.
-            arguments.AddRange(
-            [
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-b:v", settings.VideoBitrateBps.ToString(CultureInfo.InvariantCulture),
-                "-maxrate", ((long)(settings.VideoBitrateBps * 1.45)).ToString(CultureInfo.InvariantCulture),
-                "-bufsize", (settings.VideoBitrateBps * 2).ToString(CultureInfo.InvariantCulture)
-            ]);
-
-            if (filters.Count > 0)
-            {
-                arguments.AddRange(["-vf", string.Join(',', filters)]);
-            }
-
-            arguments.AddRange(
-            [
-                "-c:a", "aac",
-                "-b:a", settings.AudioBitrateBps.ToString(CultureInfo.InvariantCulture),
-                "-ac", Math.Max(settings.Channels, 1).ToString(CultureInfo.InvariantCulture)
-            ]);
-
-            AppendVideoTail(arguments);
         }
 
         arguments.Add(outputPath);
@@ -568,31 +400,25 @@ public static class FfmpegRunner
     private static void AppendVideoTail(List<string> arguments) =>
         arguments.AddRange(["-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
 
-    private static void AppendGif(List<string> arguments, List<string> filters, int colors)
+    private static void AppendGif(List<string> arguments, List<string> filters)
     {
         var chain = filters.Count > 0 ? string.Join(',', filters) + "," : string.Empty;
-        var palette = colors > 0 ? $"palettegen=max_colors={colors}:stats_mode=diff" : "palettegen=stats_mode=diff";
 
         arguments.AddRange(
         [
             "-filter_complex",
-            $"[0:v]{chain}split[a][b];[a]{palette}[p];"
+            $"[0:v]{chain}split[a][b];[a]palettegen=stats_mode=diff[p];"
                 + "[b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle",
             "-loop", "0",
             "-an"
         ]);
     }
 
-    private static void AppendAudioOnly(
-        List<string> arguments,
-        string format,
-        MediaInfo info,
-        long bitrateBps,
-        int channels)
+    private static void AppendAudioOnly(List<string> arguments, string format, string? audioCodec)
     {
         arguments.AddRange(["-vn", "-map", "0:a:0"]);
 
-        if (bitrateBps <= 0 && NativeContainer(info.Audio?.Codec) == format)
+        if (NativeContainer(audioCodec) == format)
         {
             arguments.AddRange(["-c:a", "copy"]);
             return;
@@ -606,16 +432,6 @@ public static class FfmpegRunner
         };
 
         arguments.AddRange(["-c:a", codec]);
-
-        if (bitrateBps > 0)
-        {
-            arguments.AddRange(["-b:a", bitrateBps.ToString(CultureInfo.InvariantCulture)]);
-        }
-
-        if (channels > 0)
-        {
-            arguments.AddRange(["-ac", channels.ToString(CultureInfo.InvariantCulture)]);
-        }
     }
 
     private static List<string> BuildFilters(MediaPlan plan, MediaInfo info, string format, MediaLimits limits)

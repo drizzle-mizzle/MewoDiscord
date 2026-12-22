@@ -6,9 +6,7 @@ public enum CustomAiActionGate
 {
     HasUserMention,
 
-    HasMediaAttached,
-
-    HasYoutubeLink
+    HasMediaAttached
 }
 
 public record CustomAiAction(

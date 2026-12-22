@@ -100,7 +100,7 @@ public class MediaSessionTests
             640,
             360,
             12,
-            Video: new FfmpegRunner.VideoStreamInfo("h264", 640, 360, 30, 800_000));
+            VideoCodec: "h264");
 
         Assert.False(ConvertMedia.IsStillImage(clip));
 
@@ -108,7 +108,7 @@ public class MediaSessionTests
             0,
             0,
             120,
-            Audio: new FfmpegRunner.AudioStreamInfo("aac", 2, 44100, 128_000));
+            AudioCodec: "aac");
 
         Assert.False(ConvertMedia.IsStillImage(audio));
     }

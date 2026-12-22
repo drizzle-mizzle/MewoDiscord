@@ -1,25 +1,10 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /build
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates unzip \
-    && rm -rf /var/lib/apt/lists/*
-
-# Для ARM64 нужны yt-dlp_linux_aarch64 и deno-aarch64-unknown-linux-gnu.
-ARG YTDLP_VERSION=2026.08.19
-RUN curl -fsSL -o /usr/local/bin/yt-dlp \
-        "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_linux" \
-    && chmod 0755 /usr/local/bin/yt-dlp \
-    && /usr/local/bin/yt-dlp --version
-
-ARG DENO_VERSION=v2.9.5
-RUN curl -fsSL -o /tmp/deno.zip \
-        "https://github.com/denoland/deno/releases/download/${DENO_VERSION}/deno-x86_64-unknown-linux-gnu.zip" \
-    && unzip -q -o /tmp/deno.zip -d /usr/local/bin \
-    && rm /tmp/deno.zip \
-    && chmod 0755 /usr/local/bin/deno
-
 FROM build AS audio-models
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /models
 COPY scripts/audio-models.sh ./
 RUN sh audio-models.sh . && rm audio-models.sh
@@ -51,12 +36,6 @@ RUN apt-get update \
 FROM runtime
 COPY --from=shazam /opt/shazam /opt/shazam
 ENV PATH="/opt/shazam/bin:$PATH"
-
-COPY --from=build /usr/local/bin/yt-dlp /usr/local/bin/yt-dlp
-COPY --from=build /usr/local/bin/deno /usr/local/bin/deno
-
-# В образе выполнения проверяем доступность динамических библиотек.
-RUN deno --version && yt-dlp --version
 
 RUN mkdir -p /media
 

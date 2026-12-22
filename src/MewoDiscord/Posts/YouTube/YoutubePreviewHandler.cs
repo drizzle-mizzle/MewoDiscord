@@ -121,7 +121,7 @@ public static class YoutubePreviewHandler
         }
     }
 
-    private static Embed? BuildEmbed(YoutubeVideoClient.VideoInfo info, string? nativeTitle)
+    internal static Embed? BuildEmbed(YoutubeVideoClient.VideoInfo info, string? nativeTitle)
     {
         // Название и цифры — отдельными абзацами. Пустую строку внутри значения
         // messages.ini не записать, поэтому её ставит код

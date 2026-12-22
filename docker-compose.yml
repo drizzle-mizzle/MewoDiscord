@@ -9,7 +9,7 @@ services:
       - ./src/Files/config.ini:/app/Files/config.ini:ro
       - bot-logs:/app/logs
       - bot-state:/app/state
-      # Рабочий том yt-dlp и ffmpeg: исходник плюс артефакты пережатия.
+      # Временные файлы FFmpeg и кэш видео.
       # Исходники видео для чата остаются в кэше до 15 минут.
       - mewo-media:/media
 

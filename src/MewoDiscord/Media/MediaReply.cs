@@ -51,38 +51,4 @@ public static class MediaReply
             return null;
         }
     }
-
-    public static async Task EditEmbedAsync(IUserMessage? message, Embed embed)
-    {
-        if (message == null)
-        {
-            return;
-        }
-
-        try
-        {
-            await message.ModifyAsync(properties => properties.Embed = embed);
-        }
-        catch (Exception ex)
-        {
-            BotLogger.Warning("Не удалось обновить карточку прогресса: {Message}", ex.Message);
-        }
-    }
-
-    public static async Task DeleteAsync(IUserMessage? message)
-    {
-        if (message == null)
-        {
-            return;
-        }
-
-        try
-        {
-            await message.DeleteAsync();
-        }
-        catch (Exception ex)
-        {
-            BotLogger.Warning("Не удалось убрать карточку прогресса: {Message}", ex.Message);
-        }
-    }
 }
