@@ -66,6 +66,8 @@ internal sealed partial class MemberTools(SocketGuild guild, SocketUserMessage r
     private string _topic = "";
     internal bool Used { get; private set; }
     internal NoteDraft? Draft { get; private set; }
+    private bool _clarify;
+    private NoteDraft? _confirmed;
     internal bool CanWrite => ExplicitWrite(request.Content);
     internal string? Hint => _mentions.Length == 0 && _previous == null && !CanWrite ? null : $"[member references: {string.Join(',', _mentions)}; links: {Links().Count(request.Content)}; " +
         $"previous member: {_previous?.User}, topic: {_previous?.Topic}; previous source IDs: {string.Join(',', _previous?.Sources.Select(s => s.Message) ?? [])}]";
@@ -97,12 +99,16 @@ internal sealed partial class MemberTools(SocketGuild guild, SocketUserMessage r
     [GeneratedRegex(@"https?://(?:\w+\.)?discord(?:app)?\.com/channels/", RegexOptions.IgnoreCase)]
     private static partial Regex InternalLinks();
 
-    internal static bool ManualText(string request, string text)
+    internal static ManualNote? ManualText(string request, string text, ulong user, string? name)
     {
-        var clean = QuotedSources().Replace(request, " ");
-        var action = WriteRegex().Match(clean);
-        return action.Success && clean[(action.Index + action.Length)..].Contains(text, StringComparison.Ordinal) &&
-            !InternalLinks().IsMatch(text);
+        var action = WriteRegex().Match(QuotedInstructions().Replace(request, m => new string(' ', m.Length)));
+        if (!action.Success || InternalLinks().IsMatch(text) || !ExplicitWrite(request))
+        {
+            return null;
+        }
+
+        var body = request[(action.Index + action.Length)..];
+        return QuotedSources().IsMatch(body) ? null : ManualNote.Parse(body, text, user, name);
     }
 
     internal static bool CanWriteRole(string value, ulong guildId, Func<ulong, bool> held) =>
@@ -301,7 +307,10 @@ internal sealed partial class MemberTools(SocketGuild guild, SocketUserMessage r
             return "[clarify target or note text]";
         }
 
-        var authored = ids.Length == 0 && source == null && ManualText(request.Content, text);
+        var manual = source == null && (ids.Length == 0 || ids is [var only] && only == request.Id.ToString())
+            ? ManualText(request.Content, text, user, guild.GetUser(user) is { } targetUser ? DiscordMentions.DisplayNameOf(targetUser) : null)
+            : null;
+        var authored = manual != null;
         List<SourceRef> refs = [];
         if (!authored)
         {
@@ -324,7 +333,7 @@ internal sealed partial class MemberTools(SocketGuild guild, SocketUserMessage r
 
             if (refs.Count == 0 || !refs.Any(r => r.Author == user) && source == null)
             {
-                return "[need direct statement from this member or exact user-written note]";
+                return "[For a manual note, retry with just the exact words from the request, without the member name or added punctuation. No statement by the member is needed. For an extracted fact provide verified sources.]";
             }
         }
 
@@ -347,7 +356,8 @@ internal sealed partial class MemberTools(SocketGuild guild, SocketUserMessage r
         var origins = authored ? [] : refs.Select(r => r.Channel).Concat(dependencies).Concat(_previous?.Dependencies ?? [])
             .Concat(history.ReadSources.Select(m => m.ChannelId)).Concat(history.Directory?.Exposed ?? [])
             .Append(request.Channel.Id).Distinct().ToArray();
-        Draft = new(user, text, [.. refs], origins, guild.Id, request.Channel.Id, actor.Id, request.Id, entry.Id, request.Content,
+        _clarify = manual?.NeedsConfirmation == true;
+        Draft = new(user, manual?.Text ?? text, [.. refs], origins, guild.Id, request.Channel.Id, actor.Id, request.Id, entry.Id, request.Content,
             DateTimeOffset.UtcNow.AddMinutes(5));
         _selected = user;
         _topic = "notes";
@@ -445,11 +455,41 @@ internal sealed partial class MemberTools(SocketGuild guild, SocketUserMessage r
         return await FetchAsync(guild, rest, actor, channel, id, token);
     }
 
-    internal Task<string?> FinishAsync(CancellationToken token) =>
-        NoteButton.FinishAsync(guild, rest, request.Channel, Draft!, token);
+    internal bool TryConfirm()
+    {
+        if (entry.PendingNote is not { } pending || pending.Reply != entry.LastMessageId ||
+            request.Reference?.MessageId.IsSpecified != true || history.Reviewing || !history.CanUseSources ||
+            guild.GetUser(request.Author.Id) is not { } actor || !Writer(actor) ||
+            !pending.Accepts(request.Author.Id, request.Reference.MessageId.Value,
+                ChatGptSessionHandler.StripBotMention(request.Content, guild.CurrentUser.Id), DateTimeOffset.UtcNow))
+        {
+            return false;
+        }
+
+        entry.PendingNote = null;
+        history.Audit?.Record(AuditStage.NoteConfirmed, actor: request.Author.Id);
+        Used = true;
+        _confirmed = pending.Original;
+        Draft = _confirmed with { Actor = request.Author.Id, Request = request.Id, RequestText = request.Content };
+        _selected = Draft.User;
+        _topic = "notes";
+        return true;
+    }
+
+    internal async Task<string?> FinishAsync(CancellationToken token)
+    {
+        if (_clarify)
+        {
+            history.Audit?.Record(AuditStage.NoteClarification);
+            return BotMessages.NoteClarify($"<@{Draft!.User}>", Format.Sanitize(Draft.Text));
+        }
+
+        return await NoteButton.FinishAsync(guild, rest, request.Channel, Draft!, token, _confirmed);
+    }
 
     internal void Remember(ulong reply, ulong[] channels)
     {
+        entry.PendingNote = _clarify && Draft != null ? new(reply, Draft) : null;
         var refs = history.SearchHits.Concat(history.ReadSources).Select(SearchMemory.Reference)
             .Concat(_linked.Values).DistinctBy(r => r.Message).Take(40).ToArray();
         var user = _selected != 0 ? _selected : history.LastSearch?.Author ?? _previous?.User ?? 0;

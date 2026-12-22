@@ -37,6 +37,7 @@ public static class ChatGptSessionStore
 
         internal volatile ConversationWindow? Conversation;
         internal Records.MemberFocus? Focus { get; set; }
+        internal Records.PendingNote? PendingNote { get; set; }
         internal MessageSearch? LastSearch { get; set; }
 
         internal ChannelActivityLog Activity { get; } = new();

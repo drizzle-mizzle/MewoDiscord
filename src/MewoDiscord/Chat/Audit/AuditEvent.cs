@@ -9,7 +9,7 @@ internal enum AuditStage
     SearchCompleted, Request, ScopeResolved, AccessChecked, AccessRechecked, ToolStarted, ToolFinished, SearchPage,
     HistoryRead, SummaryStarted, SummaryCompleted, Attachment, ModelRequest, ReviewOffered,
     ReviewOpened, ReviewReady, ReviewApproved, ButtonRejected, PublicationStarted, PartDelivered,
-    Completed, Blocked, Failed, Cancelled, Expired, PartialDelivery, DeliveryUnknown
+    Completed, Blocked, Failed, Cancelled, Expired, PartialDelivery, DeliveryUnknown, NoteClarification, NoteConfirmed
 }
 
 internal enum AuditCode

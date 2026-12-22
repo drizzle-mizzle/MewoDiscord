@@ -1,127 +1,150 @@
 # MewoDiscord
 
-Mewo previews X and Telegram posts, shows YouTube statistics and logs voice activity
-on Discord. Enable ChatGPT to search conversations, summarize channels, keep member
-notes and work with images, audio and video.
+Mewo — бот для Discord. Он показывает фото и видео из постов в X и Telegram,
+добавляет статистику под ссылками на YouTube и ведёт журнал голосовых чатов.
+С ChatGPT бот также умеет искать сообщения, составлять сводки, вести досье
+участников и обрабатывать изображения, аудио и видео.
 
-## Using Mewo
+## Как пользоваться
 
-Paste a post link to see its media. On X posts, use 🌐 to translate the caption,
-🖼️ to translate text in images and 🔄 to switch back. Translation requires ChatGPT.
+Пришлите ссылку на пост, и Mewo покажет вложения. Если подключён ChatGPT,
+под постами из X можно нажать 🌐 для перевода подписи, 🖼️ для перевода текста
+на фото или 🔄 для возврата к оригиналу.
 
-Use `/help` for examples. Start a conversation with `/chatgpt new`, then mention
-Mewo or reply to its latest answer. `/chatgpt sessions` lists conversations you can read.
+Команда `/help` показывает примеры запросов. Начните диалог командой `/chatgpt new`,
+затем упомяните бота или ответьте на его последнее сообщение. Список доступных
+диалогов можно открыть командой `/chatgpt sessions`.
 
-| Task | Example |
+| Задача | Пример |
 |---|---|
-| Catch up | Mention Mewo without any text to bring it into the current discussion. |
-| Find a message | “When did we first mention Duck Game?” Follow up with “Keep looking” or “Try #games too.” |
-| Get a recap | “What did we discuss in September?” or “Who posted the most across all public channels last week?” |
-| Inspect a file | Mention Mewo in a reply to a GIF or video. Ask what happens at 0:22 or which song is playing. |
-| Edit media | Attach a clip and ask for the first 10 seconds, or ask Mewo to draw a hat on your avatar. |
-| Look up a member | “When did @Alex join?” For a former member, link an old message and ask “Create a dossier for the author.” |
-| Add a note | “Remember that @Alex likes cats.” Notes are visible across the server. |
+| Подключить бота к разговору | Отправьте одно упоминание `@Mewo`. Бот прочитает последние сообщения и ответит. |
+| Найти сообщение | «Когда мы впервые упомянули Duck Game?» Затем можно попросить «Ищи дальше» или «Посмотри ещё в #игры». |
+| Получить сводку | «О чём говорили в сентябре?» или «Кто больше всех писал на прошлой неделе во всех публичных каналах?» |
+| Разобрать видео или GIF | Упомяните бота в ответе на ролик и спросите «Что происходит на 22-й секунде?» или «Что за песня играет?» |
+| Изменить файл | Прикрепите видео и попросите «Оставь первые 10 секунд». Для правки аватарки достаточно написать «Дорисуй мне шляпу на аватарке». |
+| Узнать об участнике | «Когда @Alex зашёл на сервер?» Если участник уже ушёл, пришлите ссылку на его сообщение и попросите «Заведи досье на автора». |
+| Добавить заметку | «Запомни, что @Alex любит котов». Заметка будет доступна всем на сервере. |
 
-### Who can see what?
+### Кто видит данные
 
-- **History.** Searches and recaps stay in the current channel unless you name other
-  channels or ask for all of them. Mewo checks who can read each source. An all-channel
-  request skips incompatible channels. For a named channel with a smaller audience,
-  you have five minutes to review the reply privately and approve it. If you lack
-  access, only an administrator or owner who can read the source can approve.
-- **Member records.** Anyone can ask about notes, join and departure dates, the first
-  message date (including restricted channels) and moderation reasons. Anyone can
-  add notes by default. Saving information from a restricted source requires the
-  requester's confirmation. Ask an administrator to correct or remove a note.
-- **External services.** Selected messages, media and transcripts go to the AI provider.
-  Music recognition sends an audio fingerprint to Shazam. Set `RecognizeMusic: false`
-  to turn it off.
+**История чата.** По умолчанию Mewo ищет сообщения и составляет сводки в текущем
+канале. Можно указать другие каналы или попросить поискать во всех. Во втором
+случае бот пропустит каналы, историю которых может читать лишь часть аудитории.
 
-## Setup
+Если вы явно указали такой канал, Mewo покажет ответ вам лично. На проверку
+и подтверждение публикации есть пять минут. Если у вас нет доступа к источнику,
+одобрить публикацию может только администратор или владелец сервера с доступом.
 
-Invite the bot with `bot` and `applications.commands`. Enable **Message Content** in
-the [Discord Developer Portal](https://discord.com/developers/applications).
-For cross-channel access and member tracking, also enable **Server Members Intent**.
+**Досье.** Любой участник может спросить бота о заметках, датах входа и выхода,
+причинах санкций и дате первого сообщения, даже если его отправили в закрытом
+канале. По умолчанию добавлять заметки могут все. Если бот переспросит,
+автор запроса или сам участник может ответить «запиши» в течение пяти минут.
+Перед переносом данных
+из закрытого канала бот попросит автора запроса подтвердить запись.
+Для исправления или удаления заметки обратитесь к администратору.
 
-Grant View Channel, Read Message History, Send Messages, Embed Links and Attach Files.
-Add permissions as needed.
+**Внешние сервисы.** Бот передаёт выбранные сообщения, медиафайлы и расшифровки
+речи провайдеру ИИ. Для распознавания музыки он отправляет в Shazam акустический
+отпечаток. Отключить распознавание можно настройкой `RecognizeMusic: false`.
 
-| Feature | Extra permissions |
+## Настройка
+
+Пригласите бота на сервер с правами `bot` и `applications.commands`. В
+[Discord Developer Portal](https://discord.com/developers/applications) включите
+**Message Content Intent**. Для работы с несколькими каналами и отслеживания
+участников включите также **Server Members Intent**.
+
+Разрешите боту видеть каналы, читать историю, отправлять сообщения,
+встраивать ссылки и прикреплять файлы. Остальные права зависят от нужных функций.
+
+| Функция | Дополнительные права в Discord |
 |---|---|
-| Voice journals and log threads | Create Public Threads, Send Messages in Threads |
-| Voice channel renaming and idle disconnects | Manage Channels, Move Members |
-| Translations and loading indicators | Add Reactions |
-| Bulk deletion and hiding duplicate previews | Manage Messages |
-| Moderation history and reasons | View Audit Log |
+| Журнал голосовых чатов и ветки для логов | Create Public Threads, Send Messages in Threads |
+| Переименование голосовых каналов и отключение неактивных участников | Manage Channels, Move Members |
+| Переводы и индикаторы загрузки | Add Reactions |
+| Массовое удаление сообщений и скрытие повторных превью | Manage Messages |
+| История санкций и их причины | View Audit Log |
 
-Copy [config.example.ini](src/Files/config.example.ini) to `src/Files/config.ini`.
-Set `BotToken` and `LocalTimeZone`. Set `YoutubeApiKey` to use the YouTube Data API
-for statistics. The following channel IDs are optional. Leave them at `0` to skip posting.
+Скопируйте [config.example.ini](src/Files/config.example.ini) в `src/Files/config.ini`.
+Укажите токен бота в `BotToken` и часовой пояс в `LocalTimeZone`. Если хотите получать
+статистику через YouTube Data API, добавьте ключ в `YoutubeApiKey`.
 
-- `VoiceStatusChannelId` receives public voice logs. Private logs stay in the voice channel.
-- `GeneralChatChannelId` receives announcements when public calls start and end.
-- `LogsChannelId` receives command logs and alerts. Use a private channel.
+Для уведомлений укажите ID каналов. Значение `0` отключает публикацию.
 
-### Docker Compose
+- `VoiceStatusChannelId` — журнал открытых голосовых чатов. Журнал закрытого чата остаётся в его канале.
+- `GeneralChatChannelId` — объявления о начале и конце разговоров в открытых каналах.
+- `LogsChannelId` — журнал команд и предупреждения. Выберите закрытый канал.
 
-Compose needs both proxy files even with ChatGPT disabled. Copy
-[config.example.yaml](cliproxy/config.example.yaml) to `cliproxy/config.yaml` and
-[management.example.env](cliproxy/management.example.env) to `cliproxy/management.env`.
-Choose separate secrets for `api-keys` and `MANAGEMENT_PASSWORD`.
+### Запуск через Docker Compose
+
+Даже если ChatGPT отключён, Compose нужны оба файла прокси. Скопируйте
+[config.example.yaml](cliproxy/config.example.yaml) в `cliproxy/config.yaml`,
+а [management.example.env](cliproxy/management.example.env) — в `cliproxy/management.env`.
+Задайте разные значения для `api-keys` и `MANAGEMENT_PASSWORD`.
 
 ```sh
 docker compose config --quiet
 docker compose up -d --build
 ```
 
-### Run locally
+### Локальный запуск
 
-Install the .NET 10 SDK. Remove `WorkDirectory` from the configuration to use the
-system temp directory. Run `dotnet run --project src/MewoDiscord` from the repository root.
-For media processing, install FFmpeg and ffprobe. The Docker image includes the
-[audio models](scripts/audio-models.sh) and the music recognition worker.
+Установите .NET 10 SDK. Чтобы использовать временную папку системы, уберите
+`WorkDirectory` из конфигурации. В корне репозитория выполните
+`dotnet run --project src/MewoDiscord`.
 
-### ChatGPT
+Для обработки медиа установите FFmpeg и ffprobe. В Docker-образ уже входят
+[модели для анализа звука](scripts/audio-models.sh) и модуль распознавания музыки.
 
-Set `UseChatGpt: true`. Copy the proxy API key to `ChatGptProxyApiKey` and the management
-password to `ChatGptManagementKey`. Use `http://cliproxy:8317` inside Compose or
-`http://127.0.0.1:8317` from the host. Restart the bot, run `/chatgpt-auth login` as
-an administrator and paste the callback URL into the private form.
+### Подключение ChatGPT
 
-- `UseWebSearch` enables web search and image generation with a compatible proxy.
-- `ChannelHistoryLimit: 0` disables history and member lookups in chat. `ReportMessageLimit` caps a recap
-  at 20,000 messages by default. Check the footer for gaps.
-- `MemberNoteWriterRoleId` limits note authors to one role. Append `_<server ID>`
-  to override it for one server. An empty value or `@everyone` allows everyone.
-- `SearchMemory: false` disables the shared search cache after a restart. The cache
-  holds up to 32 MiB. Mewo rechecks access before reusing a result.
+1. Установите `UseChatGpt: true`. В `ChatGptProxyApiKey` укажите ключ из `api-keys`,
+   а в `ChatGptManagementKey` — значение `MANAGEMENT_PASSWORD`.
+2. В `ChatGptProxyUrl` укажите `http://cliproxy:8317` для Compose
+   или `http://127.0.0.1:8317` для локального запуска.
+3. Перезапустите бота. С правами администратора выполните `/chatgpt-auth login`
+   и вставьте полный адрес перенаправления в приватную форму.
 
-## Administration
+В разделе `[CHATGPT_SETTINGS]` можно настроить поиск и работу с досье.
 
-| Command | Action |
+- `UseWebSearch` включает веб-поиск и генерацию изображений, если их поддерживает прокси.
+- `ChannelHistoryLimit: 0` отключает чтение истории и запросы к досье через чат.
+- `ReportMessageLimit` ограничивает объём сводки. По умолчанию бот читает до 20 000 сообщений.
+  Если охвачена лишь часть периода, бот укажет это в конце сводки.
+- `MemberNoteWriterRoleId` разрешает добавлять заметки только участникам с указанной ролью.
+  Для отдельного сервера добавьте к имени настройки суффикс `_<ID сервера>`.
+  Пустое значение или `@everyone` разрешает запись всем.
+- `SearchMemory: false` отключает общий кэш поиска после перезапуска. Кэш занимает
+  до 32 МиБ. Перед повторным использованием результата бот заново проверяет доступ.
+
+## Администрирование
+
+| Команда | Действие |
 |---|---|
-| `/purge by-count`, `/purge by-time` | Delete recent messages by count or time range, up to 14 days back. |
-| `/say` | Post a message as Mewo. |
-| `/reinstall` | Refresh slash commands. |
-| `/chatgpt-auth login`, `/chatgpt-auth status` | Connect an account or list connected accounts. |
-| `/dossier` | Browse member records privately, remove notes or erase a record. |
+| `/purge by-count`, `/purge by-time` | Удалить последние сообщения по количеству или за период. Можно удалить сообщения не старше 14 дней. |
+| `/say` | Написать от имени бота. |
+| `/reinstall` | Обновить команды на сервере. |
+| `/chatgpt-auth login`, `/chatgpt-auth status` | Подключить аккаунт или посмотреть список подключённых аккаунтов. |
+| `/dossier` | Открыть приватное меню досье, удалить заметку или всю карточку участника. |
 
-Keep credentials, logs and state private. Member records persist after departure.
-Back up `state/memory/` with its encryption keys. Losing the keys makes the records
-unreadable. Access audit logs in `logs/audit/` expire after 14 days or 32 MiB.
+Ограничьте доступ к ключам, логам и данным бота. Досье сохраняются после выхода
+участника с сервера. Делайте резервные копии `state/memory/` вместе с ключами
+шифрования. Без ключей прочитать записи невозможно. Журнал проверок доступа
+в `logs/audit/` хранится до 14 дней и занимает до 32 МиБ.
 
-## Development
+## Разработка
 
 ```sh
 dotnet build src/MewoDiscord.sln -c Release
 dotnet test src/MewoDiscord.Tests -c Release --no-build --settings src/MewoDiscord.Tests/offline.runsettings
 ```
 
-Unfiltered tests contact external services. To inspect Discord messages with the
-read-only DevBot, copy [devbot.example.ini](src/MewoDiscord.DevBot/devbot.example.ini)
-to `src/MewoDiscord.DevBot/devbot.ini`, set the token and run
-`dotnet run --project src/MewoDiscord.DevBot -- message <message-link>`.
+Без фильтра тесты обращаются к внешним сервисам. Для просмотра сообщений Discord
+есть DevBot с доступом только на чтение. Скопируйте
+[devbot.example.ini](src/MewoDiscord.DevBot/devbot.example.ini) в
+`src/MewoDiscord.DevBot/devbot.ini`, укажите токен и выполните
+`dotnet run --project src/MewoDiscord.DevBot -- message <ссылка-на-сообщение>`.
 
-[Architecture](docs/architecture.md) · [Video analysis](docs/video-analysis.md) ·
-[Release checks](.agents/skills/feature-finalize/SKILL.md) ·
-[Host diagnostics](.agents/skills/mewo-host/SKILL.md) · [Deployment](.agents/skills/mewo-deploy/SKILL.md)
+[Архитектура](docs/architecture.md) · [Анализ видео](docs/video-analysis.md) ·
+[Проверки перед выпуском](.agents/skills/feature-finalize/SKILL.md) ·
+[Диагностика сервера](.agents/skills/mewo-host/SKILL.md) · [Деплой](.agents/skills/mewo-deploy/SKILL.md)

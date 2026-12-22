@@ -184,7 +184,46 @@ public sealed class GuildMemoryTests : IDisposable
     [InlineData("запиши в досье <@3>, что он милый котик", "он любит котиков", false)]
     [InlineData("запиши в досье <@3>\n> приватно", "приватно", false)]
     public void ПрямойТекстБерётсяИзСамойПросьбы(string request, string text, bool expected) =>
-        Assert.Equal(expected, MemberTools.ManualText(request, text));
+        Assert.Equal(expected, MemberTools.ManualText(request, text, 3, "Alex") is { NeedsConfirmation: false });
+
+    [Theory]
+    [InlineData("котик")]
+    [InlineData("Котик.")]
+    [InlineData("Yaniko — котик")]
+    [InlineData("@Yaniko — котик.")]
+    [InlineData("<@3> котик")]
+    public void РучнаяЗаметкаСохраняетСловаАвтора(string proposed)
+    {
+        const string request = "<@1> запомни, что <@!3> котик";
+        var note = MemberTools.ManualText(request, proposed, 3, "Yaniko");
+        Assert.Equal(new ManualNote("котик", false), note);
+    }
+
+    [Fact]
+    public void НельзяПотерятьОтрицаниеИлиПодменитьАдресата()
+    {
+        const string request = "<@1> запомни, что <@3> не котик";
+        Assert.Equal(new ManualNote("не котик", true), MemberTools.ManualText(request, "котик", 3, "Yaniko"));
+        Assert.Null(MemberTools.ManualText(request, "не котик", 4, "Yaniko"));
+        Assert.Null(MemberTools.ManualText("не запомни, что <@3> котик", "котик", 3, "Yaniko"));
+    }
+
+    [Theory]
+    [InlineData(3, 10, "Подтверждаю: фиксируй!", true)]
+    [InlineData(4, 10, "запиши", true)]
+    [InlineData(5, 10, "запиши", false)]
+    [InlineData(3, 11, "фиксируй", false)]
+    [InlineData(3, 10, "не фиксируй", false)]
+    [InlineData(3, 10, "запиши другое", false)]
+    [InlineData(3, 10, "да", false)]
+    public void ПодтверждениеПривязаноКОтветуИУчастникам(ulong actor, ulong reply, string text, bool expected)
+    {
+        var draft = new NoteDraft(3, "котик", [], [], 1, 2, 4, 9, "session", "запомни, что <@3> котик", _now.AddMinutes(5));
+        var pending = new PendingNote(10, draft);
+        Assert.Equal(expected, pending.Accepts(actor, reply, text, _now));
+        Assert.False(pending.Accepts(actor, reply, text, draft.Expires));
+        Assert.False(new PendingNote(10, draft with { Dependencies = [2] }).Accepts(actor, reply, text, _now));
+    }
 
     [Fact]
     public void БезАвтоматическогоКонспектаКарточки()

@@ -12,7 +12,8 @@ public class NoteButton : InteractionModuleBase<SocketInteractionContext>
     private static readonly PublicationQueue<NoteDraft> _queue = new(TimeProvider.System);
     private static readonly Timer _cleanup = new(_ => _queue.Sweep(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
 
-    internal static async Task<string?> FinishAsync(SocketGuild guild, DiscordSocketRestClient rest, ISocketMessageChannel channel, NoteDraft draft, CancellationToken token)
+    internal static async Task<string?> FinishAsync(SocketGuild guild, DiscordSocketRestClient rest, ISocketMessageChannel channel,
+        NoteDraft draft, CancellationToken token, NoteDraft? original = null)
     {
         if (GuildMemory.Current?.Members is not { } records)
         {
@@ -21,7 +22,8 @@ public class NoteButton : InteractionModuleBase<SocketInteractionContext>
 
         try
         {
-            if (!await draft.VerifyAsync(guild, rest, records, token))
+            if (original != null && !await original.VerifyAsync(guild, rest, records, token) ||
+                !await draft.VerifyAsync(guild, rest, records, token))
             {
                 return BotMessages.NoteFailed();
             }

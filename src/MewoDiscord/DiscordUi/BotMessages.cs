@@ -30,6 +30,7 @@ public static class BotMessages
     public static string NoteCancel() => Format(nameof(NoteCancel));
     public static string NoteCancelled() => Format(nameof(NoteCancelled));
     public static string NoteSaved() => Format(nameof(NoteSaved));
+    public static string NoteClarify(string member, string text) => Format(nameof(NoteClarify), ("{member}", member), ("{text}", text));
     public static string NoteFailed() => Format(nameof(NoteFailed));
     public static string NotePending() => Format(nameof(NotePending));
 

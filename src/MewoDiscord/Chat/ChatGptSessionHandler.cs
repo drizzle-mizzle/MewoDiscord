@@ -491,12 +491,19 @@ public static partial class ChatGptSessionHandler
             return await NoticeAsync(BotMessages.ReportPeriodNeeded());
         }
 
-        var reply = reports?.PreviewOnly == true
-            ? new ChatGptClient.ChatReply(PreviewChannels(reports), [])
-            : await ChatGptClient.RequestAsync(entry.Runtime, turn, request.Context.BotName, tools);
+        ChatGptClient.ChatReply reply;
         if (reports?.PreviewOnly == true)
         {
+            reply = new(PreviewChannels(reports), []);
             tools.RecordPreview(reports.Exposed.Count);
+        }
+        else if (request.History?.Members?.TryConfirm() == true)
+        {
+            reply = new("", []);
+        }
+        else
+        {
+            reply = await ChatGptClient.RequestAsync(entry.Runtime, turn, request.Context.BotName, tools);
         }
 
         reports = tools.Reports;
@@ -548,8 +555,7 @@ public static partial class ChatGptSessionHandler
 
             reply = new ChatGptClient.ChatReply(receipt, []);
         }
-
-        if (tools.EmptyReport)
+        else if (tools.EmptyReport)
         {
             reply = new ChatGptClient.ChatReply(BotMessages.ReportEmpty(), []);
         }
