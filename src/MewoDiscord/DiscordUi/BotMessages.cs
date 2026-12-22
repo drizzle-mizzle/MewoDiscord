@@ -251,6 +251,36 @@ public static class BotMessages
 
     public static string ReportCancelUnavailable() => Format(nameof(ReportCancelUnavailable));
 
+    public static string ReviewOffer() => Format(nameof(ReviewOffer));
+
+    public static string ReviewDenied() => Format(nameof(ReviewDenied));
+
+    public static string ReviewOpen() => Format(nameof(ReviewOpen));
+
+    public static string ReviewAdmin() => Format(nameof(ReviewAdmin));
+
+    public static string ReviewUnavailable() => Format(nameof(ReviewUnavailable));
+
+    public static string ReviewBusy() => Format(nameof(ReviewBusy));
+
+    public static string ReviewWorking() => Format(nameof(ReviewWorking));
+
+    public static string ReviewReady() => Format(nameof(ReviewReady));
+
+    public static string ReviewConfirm(string channel) => Format(nameof(ReviewConfirm), ("{channel}", channel));
+
+    public static string ReviewPublish() => Format(nameof(ReviewPublish));
+
+    public static string ReviewSent() => Format(nameof(ReviewSent));
+
+    public static string ReviewCancelled() => Format(nameof(ReviewCancelled));
+
+    public static string ReviewFailed() => Format(nameof(ReviewFailed));
+
+    public static string ReviewSize() => Format(nameof(ReviewSize));
+
+    public static string ReviewPartial(string count) => Format(nameof(ReviewPartial), ("{count}", count));
+
     public static string ReportCancelled() => Format(nameof(ReportCancelled));
 
     public static string ReportTimeout() => Format(nameof(ReportTimeout));

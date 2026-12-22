@@ -55,4 +55,36 @@ internal sealed class ChannelAudience
 
     internal bool CanRead(Func<ulong, ChannelPermissions?> source) =>
         _readers.All(id => source(id) is { ViewChannel: true, ReadMessageHistory: true });
+
+    internal bool SameReaders(ChannelAudience other) => _readers.SetEquals(other._readers);
+
+    internal AccessRoute Decide(ulong caller, ulong bot, IEnumerable<ulong> ids,
+        Func<ulong, ulong, ChannelPermissions?> permissions)
+    {
+        var route = AccessRoute.Direct;
+        var any = false;
+        foreach (var channel in ids)
+        {
+            any = true;
+            foreach (var reader in _readers)
+            {
+                if (permissions(reader, channel) is not { } access)
+                {
+                    return AccessRoute.VerifyFailed;
+                }
+
+                if (!access.ViewChannel || !access.ReadMessageHistory)
+                {
+                    if (reader == caller || reader == bot)
+                    {
+                        return AccessRoute.Unavailable;
+                    }
+
+                    route = AccessRoute.Preview;
+                }
+            }
+        }
+
+        return any && _readers.Contains(caller) && _readers.Contains(bot) ? route : AccessRoute.Unavailable;
+    }
 }

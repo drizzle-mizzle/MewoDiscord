@@ -29,9 +29,14 @@ internal sealed partial class ChannelHistory(
 
     internal ChannelReports? Reports { get; init; }
     internal ChannelReports? Directory { get; init; }
+    internal Func<ulong[], bool, Task<bool>>? VerifyChannels { get; init; }
+    internal Func<ulong, ulong, Task<ChannelMessage?>>? FetchSource { get; init; }
+    internal bool Reviewing => Reports?.Reviewing == true;
+    internal bool CanUseSources => CheckLocalAccess?.Invoke() != false && Reports?.CanDeliver != false;
     internal HashSet<ulong> Sources { get; } = [];
     internal ulong? QuotedId { get; init; }
     internal ulong GuildId => guildId;
+    internal HttpClient? DownloadClient => client;
     internal int Remaining => _remaining;
     internal int Lookups => _lookups;
     internal int ImageSlots => _images;
@@ -61,13 +66,15 @@ internal sealed partial class ChannelHistory(
     };
 
     internal static async Task<ChannelHistory?> CreateAsync(SocketUserMessage request, SocketGuild guild,
-        DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry session, ReportRetry? retry, CancellationToken reportToken)
+        DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry session, ReportRetry? retry, CancellationToken reportToken,
+        SocketGuildUser? reviewer = null, ChannelSelection? requested = null, MessageSearch? previous = null)
     {
         var count = AppConfig.ChatGptSettings.ChannelHistoryLimit;
         var id = request.Channel.Id;
+        var viewer = reviewer ?? request.Author as IGuildUser;
         if (count == 0 || session.GuildId != guild.Id || session.ChannelId != id ||
             session.StartMessageId == 0 || request.Id <= session.StartMessageId ||
-            request.Author is not IGuildUser viewer || viewer.GuildId != guild.Id ||
+            viewer == null || viewer.GuildId != guild.Id ||
             ChatGptSessionVisibility.ResolveAccess(guild, guild.CurrentUser, id) is not { Permissions.ReadMessageHistory: true } ||
             !await ChatGptSessionVisibility.CanReadAsync(id, key => ChatGptSessionVisibility.ResolveAccess(guild, viewer, key),
                 async key => await rest.GetChannelAsync(key, new RequestOptions { Timeout = 5000, RetryMode = RetryMode.AlwaysFail }) is RestThreadChannel thread &&
@@ -83,7 +90,21 @@ internal sealed partial class ChannelHistory(
         var clock = ChannelClock.At(request.Timestamp);
         var repeat = retry is { Repeat: true } ? retry.Original : null;
         var query = repeat?.Question ?? request.Content;
-        var reports = ChannelReports.Create(guild, viewer, id, query, (target, allowed, token) =>
+        var selection = requested ?? ChannelSelection.Parse(query, guild.TextChannels.Select(c => new ReportChannel(c.Id, c.Name)));
+        var prior = reviewer != null ? previous : MessageSearch.Continuation(session.LastSearch, request.Author.Id, request.Timestamp,
+            request.Reference?.MessageId.IsSpecified == true ? request.Reference.MessageId.Value : null, session.LastMessageId, query, selection);
+        if (prior?.Dependencies is { Length: > 0 } dependencies &&
+            !dependencies.All(new ReportChannels(guild, viewer, id, false, ChannelSelection.Local).SnapshotAccess()))
+        {
+            return null;
+        }
+
+        if (prior != null)
+        {
+            selection = prior.Selection;
+        }
+
+        var reports = ChannelReports.Create(guild, viewer, id, query, selection, reviewer == null ? null : request.Author.Id, (target, allowed, token) =>
             ForChannel(target, allowed, token, null, null));
         var local = ForChannel(id, _ => true, reportToken, recent, reports);
         if (retry is { Repeat: false })
@@ -103,10 +124,14 @@ internal sealed partial class ChannelHistory(
                 ImagePage = crossChannel == null ? null : ImagePageAsync,
                 SearchPage = crossChannel == null ? null : SearchAsync,
                 AroundPage = crossChannel == null ? null : AroundAsync,
+                PreviousSearch = crossChannel == null ? null : prior,
+                VerifyChannels = crossChannel == null ? null : (ids, refresh) => crossChannel.Permissions!.VerifyAsync(rest, ids, token, refresh),
+                FetchSource = crossChannel == null ? null : async (source, key) =>
+                    await ForChannel(source, crossChannel.Permissions!.Allowed, token, null, null).FetchMessageAsync(key),
                 Directory = crossChannel,
-                Reports = ChannelReports.Requested(query) ? crossChannel : null,
+                Reports = selection.Explicit ? crossChannel : null,
                 QuotedId = request.Reference?.MessageId.IsSpecified == true ? request.Reference.MessageId.Value : null,
-                RequesterId = viewer.Id,
+                RequesterId = request.Author.Id,
                 ResolveAuthor = name => (guild.HasAllMembers ? guild.Users : request.MentionedUsers).Where(u => u.Username.Equals(name, StringComparison.OrdinalIgnoreCase) ||
                         DiscordUi.DiscordMentions.DisplayNameOf(u).Equals(name, StringComparison.OrdinalIgnoreCase))
                     .Select(u => u.Id).Take(2).ToArray() is [var match] ? match : 0,
@@ -147,15 +172,23 @@ internal sealed partial class ChannelHistory(
                     return new([], 0, true);
                 }
 
-                return new([.. result.Messages.Where(item => item.Channel?.Id == target).Select(item => ChannelMessage.Read(item, guild))],
+                var ids = filters.ChannelIds.Value.ToHashSet();
+                return new([.. result.Messages.Where(item => item.Channel != null && ids.Contains(item.Channel.Id)).Select(item => ChannelMessage.Read(item, guild))],
                     result.TotalResults, result.DoingDeepHistoricalIndex);
             }
 
-            async Task<IReadOnlyList<ChannelMessage>> AroundAsync(ulong anchor, int size)
+            async Task<IReadOnlyList<ChannelMessage>> AroundAsync(ulong origin, ulong anchor, int size)
             {
-                var source = await ChannelAsync();
+                var source = origin == target ? await ChannelAsync() :
+                    await rest.GetChannelAsync(origin, HistoryOptions(token)) as IRestMessageChannel;
+                if (source == null || origin != target && (source is not RestGuildChannel remote ||
+                    remote.Id != origin || crossChannel?.Permissions?.Allowed(remote) != true))
+                {
+                    return [];
+                }
+
                 var items = await source.GetMessagesAsync(anchor, Direction.Around, size, HistoryOptions(token)).FlattenAsync();
-                return [.. items.Where(item => item.Channel.Id == target).Select(item => ChannelMessage.Read(item, guild))];
+                return [.. items.Where(item => item.Channel.Id == origin).Select(item => ChannelMessage.Read(item, guild))];
             }
 
             async Task<IReadOnlyList<ChatMedia>> ImagePageAsync(ulong before, int size) =>
@@ -169,6 +202,8 @@ internal sealed partial class ChannelHistory(
             }
         }
     }
+
+    private Task<ChannelMessage?> FetchMessageAsync(ulong id) => message(id);
 
     internal async Task<string> ReadPageAsync()
     {
@@ -206,7 +241,7 @@ internal sealed partial class ChannelHistory(
             if (await FindAsync(key) is { } item)
             {
                 Sources.Add(item.Id);
-                rows.Add($"{item.Describe(true, clock)}\n[link: {LinkPrefix}{channelId}/{item.Id}]");
+                rows.Add($"{item.Describe(true, clock)}\n[link: {LinkPrefix}{SourceChannel(item.Id)}/{item.Id}]");
             }
             else
             {
@@ -265,23 +300,32 @@ internal sealed partial class ChannelHistory(
         return sheet != null && budget.TryAdd(sheet.Jpeg.Length, true) ? sheet : null;
     }
 
-    internal async Task<string?> ReopenAsync(ulong id)
+    internal async Task<string?> ReopenAsync(ulong id, ulong origin = 0)
     {
-        if (id <= start || id >= _current || _lookups <= 0 || CheckLocalAccess?.Invoke() == false)
+        var remote = origin != 0 && origin != channelId;
+        if (!remote && id <= start || id >= _current || _lookups <= 0 || !CanUseSources ||
+            remote && (Reports?.SearchTargets().Contains(origin) != true || FetchSource == null || !Reports.Track([origin])))
         {
             return null;
         }
 
         _lookups--;
-        var fresh = await message(id);
-        _messages[id] = fresh?.Id == id ? fresh : null;
-        if (fresh?.Id != id || CheckLocalAccess?.Invoke() == false)
+        var fresh = remote ? await FetchSource!(origin, id) : await message(id);
+        if (fresh?.Id != id || !CanUseSources || remote && fresh.ChannelId != origin)
         {
+            _messages.Remove(id);
             return null;
         }
 
+        _messages[id] = fresh;
         Sources.Add(id);
-        return $"{fresh.Describe(true, clock)}\n[link: {LinkPrefix}{channelId}/{id}]";
+        return $"{fresh.Describe(true, clock)}\n[link: {LinkPrefix}{SourceChannel(id)}/{id}]";
+    }
+
+    internal Dictionary<ulong, ulong>? Origins(ulong[] sources)
+    {
+        var map = sources.Where(id => SourceChannel(id) != channelId).ToDictionary(id => id, SourceChannel);
+        return map.Count == 0 ? null : map;
     }
 
     private async Task<ChannelMessage?> FindAsync(string key)
@@ -291,7 +335,12 @@ internal sealed partial class ChannelHistory(
             return null;
         }
 
-        if (!_messages.TryGetValue(id, out var item) && id > start && _lookups > 0)
+        if (!CanUseSources)
+        {
+            return null;
+        }
+
+        if (!_messages.TryGetValue(id, out var item) && Reports?.Explicit != true && id > start && _lookups > 0)
         {
             _lookups--;
             var fetched = await message(id);

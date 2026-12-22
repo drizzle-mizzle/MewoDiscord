@@ -6,7 +6,7 @@ using MewoDiscord.DiscordUi;
 namespace MewoDiscord.Chat.History;
 
 internal sealed record ChannelMessage(ulong Id, ulong AuthorId, string Author, string Text, ChatMedia Media,
-    ulong? ReplyTo = null, bool Self = false, bool Truncated = false)
+    ulong? ReplyTo = null, bool Self = false, bool Truncated = false, ulong ChannelId = 0)
 {
     internal static ChannelMessage Read(IMessage message, SocketGuild guild)
     {
@@ -16,7 +16,7 @@ internal sealed record ChannelMessage(ulong Id, ulong AuthorId, string Author, s
         var reply = message.Reference?.MessageId.IsSpecified == true ? message.Reference.MessageId.Value : (ulong?)null;
         var limited = ChatInputBudget.LimitText(text, 8192);
         return new(message.Id, message.Author.Id, DiscordMentions.DisplayNameOf(message.Author),
-            limited, ChatMedia.Read(message), reply, message.Author.Id == guild.CurrentUser.Id, limited.Length < text.Length);
+            limited, ChatMedia.Read(message), reply, message.Author.Id == guild.CurrentUser.Id, limited.Length < text.Length, message.Channel.Id);
     }
 
     internal string Describe(bool full, ChannelClock? clock = null, int previewBytes = 240)

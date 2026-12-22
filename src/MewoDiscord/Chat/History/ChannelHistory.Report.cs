@@ -12,7 +12,8 @@ internal sealed partial class ChannelHistory
 {
     internal Func<bool>? CheckLocalAccess { get; init; }
     internal string Query => query;
-    internal bool DirectSummary => ChannelReports.IsDirectSummary(query) || repeat != null && ChannelReports.LocalOnly(query);
+    internal bool DirectSummary => ChannelReports.IsDirectSummary(query) || repeat != null && ChannelReports.LocalOnly(query) ||
+        Reports is { Explicit: true, PreviewOnly: false } && ChannelReports.SummaryCommand(query);
     internal ulong ChannelId => channelId;
     private HistoryPeriod? ReportPeriod => _period ?? FollowUp?.Period;
     internal string? ReportStart => ReportPeriod is { } period ? clock!.Format(period.Start) : null;

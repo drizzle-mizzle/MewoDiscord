@@ -7,10 +7,10 @@ namespace MewoDiscord.Chat.Memory;
 
 internal sealed record TurnTrace(DateTimeOffset At, string Kind, ulong[] Sources, ulong[] Channels,
     string? Brief = null, long EventId = 0, ImageSearchProgress? ImageSearch = null,
-    ImageTile[]? Tiles = null, PendingReport? PendingReport = null);
+    ImageTile[]? Tiles = null, PendingReport? PendingReport = null, Dictionary<ulong, ulong>? Origins = null);
 
 internal sealed record MemoryEvent(long Id, DateTimeOffset At, string Kind, string Text, ulong[] Sources,
-    ulong[] Channels, bool Pinned = false);
+    ulong[] Channels, bool Pinned = false, Dictionary<ulong, ulong>? Origins = null);
 
 internal sealed record Operation(long Id, DateTimeOffset At, string Tool, string Status, string Code,
     bool Retryable, int? Messages = null, int? Channels = null, bool? ReadAnyMessages = null);
@@ -51,7 +51,7 @@ internal sealed partial class SessionMemory
         var answer = Excerpt(reply, EventBytes - Encoding.UTF8.GetByteCount(prompt) - 48);
         var sources = trace.Sources.Prepend(delivered).Where(id => id > 0).Distinct().Take(MaxSources).ToArray();
         var item = new MemoryEvent(++_sequence, trace.At, trace.Kind,
-            $"[request] {prompt}\n[answer] {answer}", sources, trace.Channels, pinned);
+            $"[request] {prompt}\n[answer] {answer}", sources, trace.Channels, pinned, trace.Origins);
         _events.Add(item);
         if (_events.Count > EventLimit)
         {
@@ -99,7 +99,10 @@ internal sealed partial class SessionMemory
         var index = _events.IndexOf(batch[0]);
         var sources = batch.SelectMany(e => e.Sources).Distinct().Take(MaxSources).ToArray();
         _events.RemoveAll(batch.Contains);
-        _events.Insert(index, new(++_sequence, batch[0].At, "episode", summary, sources, batch[0].Channels, pending));
+        var origins = batch.SelectMany(item => item.Origins ?? []).Where(pair => sources.Contains(pair.Key))
+            .DistinctBy(pair => pair.Key).ToDictionary();
+        _events.Insert(index, new(++_sequence, batch[0].At, "episode", summary, sources, batch[0].Channels, pending,
+            origins.Count > 0 ? origins : null));
     }
 
     internal static string Excerpt(string value, int bytes)

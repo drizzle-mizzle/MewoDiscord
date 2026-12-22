@@ -176,7 +176,8 @@ public static partial class ChatGptSessionHandler
             }
 
             history = await ChannelHistory.CreateAsync(message, guild, rest, entry, null, job.Token);
-            if (history == null || !await candidate.ConfirmAsync(message.Author.Id, message.Content, ConversationWindow.ClassifyAsync, token))
+            if (history == null || history.PreviousSearch == null &&
+                !await candidate.ConfirmAsync(message.Author.Id, message.Content, ConversationWindow.ClassifyAsync, token))
             {
                 return;
             }
@@ -203,6 +204,13 @@ public static partial class ChatGptSessionHandler
             using var typing = message.Channel.EnterTypingState();
             history ??= guild == null ? null : await ChannelHistory.CreateAsync(message, guild, rest, entry, retry, job.Token);
 
+            if (guild != null && history?.Reports is { PreviewOnly: false, Explicit: true } sources &&
+                sources.Route is AccessRoute.Preview or AccessRoute.Unavailable)
+            {
+                await PublicationButton.OfferAsync(message, rest, entry, retry, history, sources);
+                return;
+            }
+
             var followUp = !bareMention && quoted == null && message.Attachments.Count == 0;
             history?.BindImageFollowUp(entry.Runtime.History, entry.LastMessageId, followUp);
             if (followUp)
@@ -210,7 +218,8 @@ public static partial class ChatGptSessionHandler
                 history?.BindReportFollowUp(entry.Runtime.History.LastOrDefault(), entry.LastMessageId);
             }
 
-            if (history == null && (retry?.Repeat == true || ChannelReports.IsDirectSummary(message.Content)))
+            if (history == null && (retry?.Repeat == true || ChannelReports.IsDirectSummary(message.Content) ||
+                guild != null && ChannelSelection.Parse(message.Content, guild.TextChannels.Select(c => new ReportChannel(c.Id, c.Name))).Explicit))
             {
                 var reason = AppConfig.ChatGptSettings.ChannelHistoryLimit == 0
                     ? BotMessages.ReportDisabled() : BotMessages.ReportHistoryUnavailable();
@@ -232,7 +241,8 @@ public static partial class ChatGptSessionHandler
                 var fresh = await FetchFreshAsync(rest, message.Channel.Id, id);
                 return fresh == null ? null : ChatMedia.Read(fresh);
             });
-            var videos = new VideoTurn(resolver, quoted == null && !bareMention ? entry.Runtime.Videos : null);
+            var videos = new VideoTurn(resolver, quoted == null && !bareMention && history?.Reports?.Explicit != true
+                ? entry.Runtime.Videos : null);
             var reader = new ChatMediaReader(resolver, videos, files, budget);
             await using (LoadingReaction.ForRequest(message))
             {
@@ -270,11 +280,20 @@ public static partial class ChatGptSessionHandler
                 BareMention = bareMention,
                 References = ReferenceImages.ForMessage(message, quoted?.Author, history)
             }, job);
-            if (AppConfig.ChatGptSettings.AutoContinue && history != null && sent?.Content is { Length: > 0 } answer &&
-                entry.Runtime.History is [.., { Trace.Channels.Length: 0 }])
+            if (AppConfig.ChatGptSettings.AutoContinue && history != null && sent?.Content is { Length: > 0 } answer)
             {
-                entry.Conversation = new(sent.Id, message.Author.Id, sent.Timestamp, answer);
+                if (entry.Runtime.History is [.., { Trace.Channels.Length: 0 }])
+                {
+                    entry.Conversation = new(sent.Id, message.Author.Id, sent.Timestamp, answer);
+                }
+                else if (history.LastSearch != null)
+                {
+                    entry.Conversation = new(sent.Id, message.Author.Id, sent.Timestamp, "[message search completed]");
+                }
             }
+
+            entry.LastSearch = sent != null && history?.LastSearch is { } search
+                ? search with { Dependencies = entry.Runtime.History.LastOrDefault()?.Trace?.Channels } : null;
         }
         finally
         {
@@ -389,6 +408,12 @@ public static partial class ChatGptSessionHandler
             return await NoticeAsync(BotMessages.ChatGptChannelRestricted());
         }
 
+        if (reports is { Explicit: true, PreviewOnly: false, Permissions: { } access } &&
+            (reports.Route != AccessRoute.Direct || !access.CanPost(false) || !await VerifySelectionAsync(request.History!, reports)))
+        {
+            return await NoticeAsync(BotMessages.ChatGptChangedAccess());
+        }
+
         if (request.History is { CanReadPeriod: false } history && ChannelReports.IsDirectSummary(history.Query))
         {
             tools.RecordNotice("period_required");
@@ -421,7 +446,9 @@ public static partial class ChatGptSessionHandler
             return await NoticeAsync(noticeText);
         }
 
-        if (!job.CanDeliver || !tools.CanDeliver)
+        if (!job.CanDeliver || !tools.CanDeliver ||
+            request.History is { VerifyChannels: { } verify, Directory.Exposed.Count: > 0 } source &&
+            !await verify([.. source.Directory.Exposed], true))
         {
             tools.RecordNotice("access_changed");
             return await NoticeAsync(BotMessages.ChatGptChangedAccess());
@@ -440,11 +467,11 @@ public static partial class ChatGptSessionHandler
             reply = new ChatGptClient.ChatReply(BotMessages.ReportEmpty(), []);
         }
 
+        reply = tools.ResolveImageLinks(reply);
         turn = tools.Remember(tools.IncludeResults(turn), referenceMessageId, request.Text, request.Context,
             reply.Images.Any(image => image.ReferenceId == null)) with
-        { VideoUpdate = request.Videos?.Current };
+        { VideoUpdate = reports?.Explicit == true ? null : request.Videos?.Current };
 
-        reply = tools.ResolveImageLinks(reply);
         if (job.Started)
         {
             reply = reply with { Text = ReportLayout.Sections(reply.Text, job.Total.Months) };
@@ -466,40 +493,9 @@ public static partial class ChatGptSessionHandler
             return null;
         }
 
-        var notes = new List<string>();
-        if (job.Started && request.History is { ReportStart: { } from, ReportEnd: { } to })
-        {
-            notes.Add(BotMessages.ReportCounts(ReportLayout.Timestamp(from), ReportLayout.Timestamp(to),
-                job.Total.Count, job.Total.Authors.Count, job.Total.Files));
-            if (job.Total.Partial)
-            {
-                notes.Add(BotMessages.ReportPartial(job.Total.Oldest is { } first ? ReportLayout.Timestamp(first) : "—"));
-                if (job.Total.ReadInterrupted)
-                {
-                    notes.Add(BotMessages.ReportReadInterrupted());
-                }
-            }
-            else if (reports?.Skipped is null or 0)
-            {
-                notes.Add(BotMessages.ReportComplete());
-            }
-        }
-        else if (request.History?.PartialCoverage is { } oldest)
-        {
-            notes.Add(BotMessages.ChatGptPartialHistory(oldest));
-        }
-
-        if (reports is { Incomplete: > 0 } or { Skipped: > 0 } && (reports.Skipped > 0 || job.Channels != 1))
-        {
-            notes.Add(BotMessages.ChatGptIncompleteReport(reports.Incomplete.ToString(), reports.Skipped.ToString()));
-        }
-
-        if (notes.Count > 0)
-        {
-            var footer = (job.Started ? "\n\n-# " : "\n\n") + string.Join(" ", notes);
-            visible += footer;
-            reply = reply with { Text = reply.Text + footer };
-        }
+        var footer = Coverage(request.History, job, reports);
+        visible += footer;
+        reply = reply with { Text = reply.Text + footer };
 
         var (replyText, mentioned) = DiscordMentions.Restore(visible, request.Mentionable);
 
@@ -699,6 +695,45 @@ public static partial class ChatGptSessionHandler
             BotLogger.ReportFailure(FailureKind.Delivery, "Не удалось отправить ответ ChatGPT на сообщение {Id} ({ErrorType})", referenceMessageId, ex.GetType().Name);
             return null;
         }
+    }
+
+    private static async Task<bool> VerifySelectionAsync(ChannelHistory history, ChannelReports reports)
+    {
+        var ids = reports.SearchTargets();
+        return ids.Length > 0 && history.VerifyChannels != null && await history.VerifyChannels(ids, true);
+    }
+
+    internal static string Coverage(ChannelHistory? history, ReportJob job, ChannelReports? reports)
+    {
+        var notes = new List<string>();
+        if (job.Started && history is { ReportStart: { } from, ReportEnd: { } to })
+        {
+            notes.Add(BotMessages.ReportCounts(ReportLayout.Timestamp(from), ReportLayout.Timestamp(to),
+                job.Total.Count, job.Total.Authors.Count, job.Total.Files));
+            if (job.Total.Partial)
+            {
+                notes.Add(BotMessages.ReportPartial(job.Total.Oldest is { } first ? ReportLayout.Timestamp(first) : "—"));
+                if (job.Total.ReadInterrupted)
+                {
+                    notes.Add(BotMessages.ReportReadInterrupted());
+                }
+            }
+            else if (reports?.Skipped is null or 0)
+            {
+                notes.Add(BotMessages.ReportComplete());
+            }
+        }
+        else if (history?.PartialCoverage is { } oldest)
+        {
+            notes.Add(BotMessages.ChatGptPartialHistory(oldest));
+        }
+
+        if (reports is { Incomplete: > 0 } or { Skipped: > 0 } && (reports.Skipped > 0 || job.Channels != 1))
+        {
+            notes.Add(BotMessages.ChatGptIncompleteReport(reports.Incomplete.ToString(), reports.Skipped.ToString()));
+        }
+
+        return notes.Count == 0 ? "" : (job.Started ? "\n\n-# " : "\n\n") + string.Join(" ", notes);
     }
 
     internal static string PreviewChannels(ChannelReports reports)

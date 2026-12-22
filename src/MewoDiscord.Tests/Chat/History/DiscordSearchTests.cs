@@ -45,6 +45,19 @@ public class DiscordSearchTests
     }
 
     [Fact]
+    public async Task ПоискОтправляетВсеВыбранныеКаналыОднимЗапросом()
+    {
+        var transport = new Transport();
+        using var client = new DiscordRestClient(new DiscordRestConfig { RestClientProvider = _ => transport });
+        await client.LoginAsync(TokenType.Bot, "offline", false);
+        var guild = await client.GetGuildAsync(1);
+        await ChannelHistory.SearchDiscordAsync(guild, new SearchGuildMessages { Content = "cat", ChannelIds = new ulong[] { 2, 5 } }, default);
+        var path = Assert.Single(transport.Paths, path => path.Contains("/messages/search"));
+        Assert.Contains("channel_id=2", path);
+        Assert.Contains("channel_id=5", path);
+    }
+
+    [Fact]
     public async Task ИндексНеГотовНеРавнозначноПустомуОтвету()
     {
         var transport = new Transport { Indexing = true };

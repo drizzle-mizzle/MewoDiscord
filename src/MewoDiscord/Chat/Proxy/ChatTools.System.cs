@@ -246,9 +246,14 @@ internal sealed partial class ChatTools
         }
 
         if (name == "reopen_source" && ulong.TryParse(Value("message"), out var source) &&
-            entry.Sources.Contains(source) && await history.ReopenAsync(source) is { } refreshed)
+            entry.Sources.Contains(source))
         {
-            return new("user", refreshed, []);
+            var origin = entry.Origins?.GetValueOrDefault(source) ?? 0;
+            if ((origin == 0 || entry.Channels.Contains(origin)) &&
+                await history.ReopenAsync(source, origin) is { } refreshed)
+            {
+                return new("user", refreshed, []);
+            }
         }
 
         return Error("source_unavailable");

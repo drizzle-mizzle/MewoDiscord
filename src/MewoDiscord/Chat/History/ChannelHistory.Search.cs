@@ -8,14 +8,21 @@ internal sealed record MessageMatches(IReadOnlyList<ChannelMessage> Items, int T
 internal sealed partial class ChannelHistory
 {
     private const int SearchPageSize = 10;
+    private const int ChannelsPerRequest = 125;
     private const int AroundSize = 11;
     private readonly Dictionary<ulong, (ulong After, ulong Before)> _anchors = [];
     private HistoryPeriod? _searchDates;
 
     internal Func<SearchGuildMessages, Task<MessageMatches>>? SearchPage { get; init; }
-    internal Func<ulong, int, Task<IReadOnlyList<ChannelMessage>>>? AroundPage { get; init; }
+    internal Func<ulong, ulong, int, Task<IReadOnlyList<ChannelMessage>>>? AroundPage { get; init; }
+    internal MessageSearch? PreviousSearch { get; init; }
+    internal MessageSearch? LastSearch { get; private set; }
+
+    private ulong SourceChannel(ulong id) => _messages.GetValueOrDefault(id)?.ChannelId is > 0 and var origin ? origin : channelId;
     internal int SearchesLeft { get; private set; } = 4;
     internal int WindowsLeft { get; private set; } = 4;
+    internal bool HasSearchHits => _anchors.Count > 0;
+    internal bool IsHit(ulong id) => _anchors.ContainsKey(id);
     internal bool CanSearchMessages => SearchPage != null && SearchesLeft > 0 && _remaining > 0;
     internal bool CanReadAround => AroundPage != null && WindowsLeft > 0 && _remaining > 0 && _anchors.Count > 0;
 
@@ -34,7 +41,8 @@ internal sealed partial class ChannelHistory
         return result;
     }
 
-    internal async Task<string> SearchMessagesAsync(string? content, string? from, string? through, string? author, int offset)
+    internal async Task<string> SearchMessagesAsync(string? content, string? from, string? through, string? author, int offset,
+        string[]? ids = null)
     {
         if (!CanSearchMessages || CheckLocalAccess?.Invoke() == false)
         {
@@ -55,7 +63,7 @@ internal sealed partial class ChannelHistory
             before = Math.Min(before, SnowflakeUtils.ToSnowflake(period.End));
         }
 
-        var dates = _searchDates;
+        var dates = _searchDates ?? (_period == null ? PreviousSearch?.Period : null);
         if (from != null || through != null)
         {
             dates = clock?.SearchPeriod(from, through);
@@ -76,12 +84,49 @@ internal sealed partial class ChannelHistory
             return "[invalid message search dates]";
         }
 
+        ulong[] targets = Reports is { Explicit: true } reports ? reports.SearchTargets() : [channelId];
+        if (ids != null)
+        {
+            if (ids.Length is 0 or > ChannelReports.MaxChannels)
+            {
+                return "[message search unavailable]";
+            }
+
+            HashSet<ulong> subset = [];
+            foreach (var id in ids)
+            {
+                if (!ChannelReports.TryParseChannelId(id, out var value) || !targets.Contains(value))
+                {
+                    return "[message search unavailable]";
+                }
+
+                subset.Add(value);
+            }
+
+            targets = [.. subset];
+        }
+
+        if (targets.Length == 0)
+        {
+            return "[message search unavailable]";
+        }
+
+        var batched = targets.Length > ChannelsPerRequest;
+        if (batched && offset != 0)
+        {
+            return "[offset unavailable for multiple batches; continue in a new turn]";
+        }
+
+        if (PreviousSearch is { Before: { } cursor } prior && prior.Query == content)
+        {
+            before = Math.Min(before, cursor);
+        }
+
         var count = Math.Min(_remaining, SearchPageSize);
         var filters = new SearchGuildMessages
         {
             // Discord.Net 3.20.1 подставляет content в строку запроса без экранирования.
             Content = Uri.EscapeDataString(content),
-            ChannelIds = new[] { channelId },
             MaxMessageId = before,
             Limit = count,
             Offset = offset,
@@ -106,16 +151,44 @@ internal sealed partial class ChannelHistory
         }
 
         _searchDates = dates;
-        SearchesLeft--;
-        var page = await SearchPage!(filters);
-        if (CheckLocalAccess?.Invoke() == false)
+        if (Reports?.Explicit == true && (VerifyChannels != null && !await VerifyChannels(targets, false) || !Reports.Track(targets)))
         {
             return "[message search unavailable]";
         }
 
-        var hits = page.Items.Where(item => item.Id > after && item.Id < before && (authorId == null || item.AuthorId == authorId))
-            .DistinctBy(item => item.Id).OrderByDescending(item => item.Id).Take(count).ToArray();
-        if (page.Indexing && hits.Length == 0)
+        var candidates = new List<ChannelMessage>();
+        var total = 0;
+        var indexing = false;
+        var incomplete = false;
+        foreach (var batch in targets.Chunk(ChannelsPerRequest))
+        {
+            if (SearchesLeft == 0)
+            {
+                incomplete = true;
+                break;
+            }
+
+            if (!CanUseSources)
+            {
+                return "[message search unavailable]";
+            }
+
+            SearchesLeft--;
+            filters.ChannelIds = batch;
+            var page = await SearchPage!(filters);
+            if (!CanUseSources)
+            {
+                return "[message search unavailable]";
+            }
+
+            indexing |= page.Indexing;
+            total += page.Total;
+            candidates.AddRange(page.Items.Where(item => batch.Contains(item.ChannelId == 0 ? channelId : item.ChannelId) &&
+                item.Id > after && item.Id < before && (authorId == null || item.AuthorId == authorId)).Take(count));
+        }
+
+        var hits = candidates.DistinctBy(item => item.Id).OrderByDescending(item => item.Id).Take(count).ToArray();
+        if (indexing && hits.Length == 0)
         {
             SearchesLeft = 0;
             return "[message index not ready; search incomplete]";
@@ -132,15 +205,21 @@ internal sealed partial class ChannelHistory
             }
 
             var excerpt = startIndex > 0 ? hit with { Text = "…" + hit.Text[startIndex..] } : hit;
-            rows.Add($"{excerpt.Describe(false, clock, 560)} [link: {LinkPrefix}{channelId}/{hit.Id}]");
+            rows.Add($"{excerpt.Describe(false, clock, 560)} [link: {LinkPrefix}{SourceChannel(hit.Id)}/{hit.Id}]");
         }
 
         var next = offset + count;
-        var more = page.Total > next && next <= 9975 ? $"; next offset: {next}" : "";
-        var status = page.Indexing ? "; indexing, incomplete" : "";
+        var scope = Reports?.Selection ?? ChannelSelection.Local;
+        var applied = dates == null && _period == null ? (HistoryPeriod?)null :
+            new HistoryPeriod(SnowflakeUtils.FromSnowflake(after + 1), SnowflakeUtils.FromSnowflake(before));
+        LastSearch = new(RequesterId, SnowflakeUtils.FromSnowflake(_current), content, applied, authorId,
+            ids == null || !scope.Explicit ? scope : new(ChannelScope.Selected, targets), batched ? 0 : next,
+            Before: batched && hits.Length > 0 ? hits[^1].Id : null);
+        var more = total > next && next <= 9975 ? batched ? "; more available next turn" : $"; next offset: {next}" : "";
+        var status = indexing ? "; indexing, incomplete" : incomplete ? "; incomplete, query budget exhausted" : "";
         var range = clock == null || dates == null && _period == null ? "" :
             $"; {clock.Format(SnowflakeUtils.FromSnowflake(after + 1))} to {clock.Format(SnowflakeUtils.FromSnowflake(before))}, end exclusive";
-        return $"[message search: {hits.Length} hits; newest first; approximate total: {page.Total}{more}{range}{status}]\n" +
+        return $"[message search: {hits.Length} hits; newest first; approximate total: {total}{more}{range}{status}]\n" +
             string.Join('\n', rows);
 
         static ulong LowerBound(DateTimeOffset date)
@@ -161,8 +240,15 @@ internal sealed partial class ChannelHistory
 
         WindowsLeft--;
         var count = Math.Min(AroundSize, _remaining + 1);
-        var items = await AroundPage!(anchor, count);
-        if (CheckLocalAccess?.Invoke() == false || items.FirstOrDefault(item => item.Id == anchor) is not { } center)
+        var origin = SourceChannel(anchor);
+        if (!CanUseSources)
+        {
+            return "[search anchor unavailable]";
+        }
+
+        var items = (await AroundPage!(origin, anchor, count))
+            .Where(item => (item.ChannelId == 0 ? channelId : item.ChannelId) == origin).ToArray();
+        if (!CanUseSources || items.FirstOrDefault(item => item.Id == anchor) is not { } center)
         {
             return "[search anchor unavailable]";
         }
@@ -172,7 +258,7 @@ internal sealed partial class ChannelHistory
             .DistinctBy(item => item.Id).Take(count - 1).Append(center).OrderBy(item => item.Id))
         {
             CacheSearchMessage(item, range.After, range.Before);
-            rows.Add($"{item.Describe(false, clock, 560)} [link: {LinkPrefix}{channelId}/{item.Id}]");
+            rows.Add($"{item.Describe(false, clock, 560)} [link: {LinkPrefix}{origin}/{item.Id}]");
         }
 
         Sources.Add(anchor);
@@ -188,5 +274,6 @@ internal sealed partial class ChannelHistory
 
         _anchors[item.Id] = (after, before);
         _messages[item.Id] = item;
+        Sources.Add(item.Id);
     }
 }

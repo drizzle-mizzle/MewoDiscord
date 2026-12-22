@@ -139,9 +139,15 @@ by author and local dates, try different words, then read the conversation aroun
 a match and link to it. Discord may still be indexing older messages. A word
 fragment may miss other forms of the word.
 
-Each turn allows four searches of up to ten matches each and four requests for
-up to eleven messages around a result. They share the channel history budget.
-Mewo keeps no local search index.
+To include other channels, name them explicitly or ask for all available or
+public channels. For example, try `Поищи во всех каналах за лето` or follow up
+with `И в #аниме тоже поищи`. For ten minutes the same user can reuse the last
+search and its filters in a new scope, or ask `Дальше` for older matches.
+A new question defaults to the current channel.
+
+Each turn allows four search requests and four windows of up to eleven messages.
+A search page contains up to ten matches. Large channel lists use one request per
+125 channels. All results share the channel history budget. Mewo keeps no local index.
 
 Ask `Найди в этом канале картинку с пивом «Мотор»` to look for an image posted
 before the current session. Mewo scans up to 1,000 messages in this channel, newest
@@ -218,7 +224,7 @@ includes the date range, counts and any gaps in coverage. If a message cannot be
 formatted, Mewo skips it and marks the report as partial. If a limit cuts the
 period short, request the earlier dates separately.
 
-### Multi-channel reports
+### Multi-channel search and reports
 
 Enable **Server Members Intent** in the [Discord Developer Portal](https://discord.com/developers/applications)
 under **Bot → Privileged Gateway Intents** and restart Mewo. Mewo checks the application flags
@@ -232,12 +238,26 @@ cross-channel reads are unavailable. Single-channel chat still works.
   answers. Select the channel from Discord’s mention picker. If the read fails,
   Mewo explains the failure and keeps the notice in the conversation for follow-ups.
 
-Mewo and every person who can see the reply must be able to view the source and read
-its history. Explicitly asking for public channels extends this check to everyone on
+For a direct reply, Mewo, the requester and everyone who can see the reply must
+be able to view each source and read its history. Explicitly asking for public channels extends this check to everyone on
 the server. Both checks ignore other bots, even though they may see the posted summary.
 Mewo checks effective permissions, including roles and individual overrides. Sources
 are text and announcement channels on the same server. Age-restricted sources require
 an age-restricted destination.
+
+For a specific set of channels, mention them, give their IDs or use unique names.
+If only some readers have access, Mewo offers one private preview of the entire
+answer. Review the text, links, images and destination, then click **Опубликовать**
+within five minutes or cancel. Only the reviewed content is sent. The bot checks
+access again before posting. A changed audience requires a new preview.
+
+If you lack access, only the server owner or an administrator who can read all
+sources can review the request. Approval applies once and grants no channel access.
+Requests for all channels automatically skip incompatible sources.
+
+Mewo holds at most two drafts in memory, one per reviewer, up to 10 MiB each.
+A restart discards pending drafts. If delivery stops partway through, check which
+parts arrived before retrying.
 
 A report covers up to 20 channels, two at a time. At most two instant model calls
 run concurrently across all reports. The main model combines the channel summaries.

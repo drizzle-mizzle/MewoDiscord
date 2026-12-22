@@ -194,7 +194,7 @@ public class MessageSearchTests
             RequesterId = 7,
             ResolveAuthor = name => name == "Alex" ? 7UL : 0UL,
             SearchPage = filters => Task.FromResult(search(filters)),
-            AroundPage = (anchor, count) => Task.FromResult(around!(anchor, count)),
+            AroundPage = (_, anchor, count) => Task.FromResult(around!(anchor, count)),
             CheckLocalAccess = access
         };
 }

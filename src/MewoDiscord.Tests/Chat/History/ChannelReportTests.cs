@@ -314,6 +314,21 @@ public class ChannelReportTests
         Assert.Equal(scenario == "network", tools.Job.Started && !tools.Job.AccessDenied && tools.Job.Channels == 0);
     }
 
+    [Fact]
+    public async Task СмешаннаяСводкаСохраняетВсеИсточникиДажеПриПопыткеСузитьЗапрос()
+    {
+        const string query = "сводка из <#1> и <#2> за июль";
+        var reports = new ChannelReports(() => Channels(3), _ => true, (id, _) => History(id, 1),
+            (_, _) => Task.FromResult("digest"), query, selection: ChannelSelection.Parse(query, []));
+        Assert.Contains("unavailable", await reports.SummarizeAsync(["1"], 64000));
+        Assert.False(reports.Ran);
+        var tools = Tools(reports, query);
+        var input = await tools.PrepareAsync([new ChatTurn("user", query, [])]);
+        Assert.Contains("channel reports: 2", Assert.Single(input!).Text);
+        Assert.Equal([1UL, 2UL], reports.Exposed.Order());
+        Assert.Equal(0, reports.Skipped);
+    }
+
     private static ChatTools Tools(ChannelReports reports, string query = Query) => new(null,
         new ChannelHistory(1, 2, 1, SnowflakeUtils.ToSnowflake(_now), 160, (_, _) => throw new InvalidOperationException(),
             _ => throw new InvalidOperationException(), clock: new(_now, TimeZoneInfo.Utc), query: query)

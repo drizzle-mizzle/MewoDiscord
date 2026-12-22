@@ -77,7 +77,9 @@ internal sealed partial class ChatTools
                 "[message search author unavailable or ambiguous]" => "invalid_arguments",
             "[message search unavailable]" or "[search anchor unavailable]" => "unavailable",
             "[message index not ready; search incomplete]" => "indexing",
-            _ when name == "search_messages" && first.Contains("; indexing, incomplete]", StringComparison.Ordinal) => "partial_coverage",
+            _ when name == "search_messages" && first.Contains("incomplete", StringComparison.Ordinal) => "partial_coverage",
+            _ when name == "check_channel_access" && first.Contains("\"unavailable\"", StringComparison.Ordinal) => "unavailable",
+            "[search image unavailable]" => "source_unavailable",
             _ when name == "search_messages" && first.StartsWith("[message search: 0 hits;", StringComparison.Ordinal) => "empty",
             _ when name == "read_history" && first.StartsWith("[channel history: 0 messages,", StringComparison.Ordinal) => "empty",
             "[invalid image search arguments]" => "invalid_arguments",
@@ -140,7 +142,8 @@ internal sealed partial class ChatTools
             }
         }
 
-        var trace = new TurnTrace(_time, kind, [.. sources.Distinct().Take(SessionMemory.MaxSources)], channels, brief,
+        var saved = sources.Distinct().Take(SessionMemory.MaxSources).ToArray();
+        var trace = new TurnTrace(_time, kind, saved, channels, brief, Origins: history?.Origins(saved),
             ImageSearch: history?.SearchProgress, Tiles: history?.Tiles.Count > 0 ? [.. history.Tiles] : null,
             PendingReport: !Job.Started && kind == "conversation" ? history?.PendingSummary : null);
         return turn with { Trace = trace };

@@ -6,7 +6,7 @@ using static MewoDiscord.Chat.Proxy.ChatGptClient;
 
 namespace MewoDiscord.Chat.History;
 
-internal sealed record ImageTile(string Label, ulong MessageId, int Number, ulong FileId)
+internal sealed record ImageTile(string Label, ulong MessageId, int Number, ulong FileId, ulong ChannelId = 0)
 {
     internal string Key => $"{MessageId}:{Number}";
 }
@@ -38,7 +38,8 @@ internal sealed partial class ChannelHistory
             foreach (var tile in tiles)
             {
                 if (tile is { Label.Length: 3 or 4, FileId: > 0, MessageId: > 0, Number: >= 1 and <= 10 } &&
-                    tile.MessageId < _current)
+                    tile.MessageId < _current && (tile.ChannelId == 0 || tile.ChannelId == channelId ||
+                        trace.Channels.Contains(tile.ChannelId)))
                 {
                     _labels[tile.Label] = tile;
                 }
@@ -69,7 +70,8 @@ internal sealed partial class ChannelHistory
         foreach (var (index, cell) in sheet.Cells.Index())
         {
             var label = $"{sheet.Prefix}{index + 1}";
-            var tile = new ImageTile(label, cell.MessageId, cell.Number, cell.FileId);
+            var origin = _labels.Values.FirstOrDefault(item => item.MessageId == cell.MessageId)?.ChannelId ?? SourceChannel(cell.MessageId);
+            var tile = new ImageTile(label, cell.MessageId, cell.Number, cell.FileId, origin == channelId ? 0 : origin);
             Tiles.Add(tile);
             _labels.Add(label, tile);
             _shown.Add(label, cell);
@@ -110,8 +112,11 @@ internal sealed partial class ChannelHistory
             _lookups--;
             try
             {
-                var fresh = await message(tile.MessageId);
-                media = fresh?.Id == tile.MessageId && fresh.Media.MessageId == tile.MessageId
+                var fresh = tile.ChannelId == 0 ? await message(tile.MessageId) :
+                    FetchSource != null && Directory?.Track([tile.ChannelId]) == true
+                        ? await FetchSource(tile.ChannelId, tile.MessageId) : null;
+                media = fresh?.Id == tile.MessageId && fresh.Media.MessageId == tile.MessageId &&
+                    (tile.ChannelId == 0 || tile.ChannelId == fresh.ChannelId && Directory?.CanDeliver == true)
                     ? fresh.Media with { AuthorId = fresh.AuthorId } : null;
             }
             catch (Exception ex)
@@ -156,13 +161,18 @@ internal sealed partial class ChannelHistory
                 tile = tile with { Number = index + 1 };
             }
 
+            if (tile.ChannelId != 0 && Directory?.Track([tile.ChannelId]) != true)
+            {
+                return BotMessages.ChatGptImageSourceUnknown();
+            }
+
             var reference = $"[[file:{tile.Key}]][[tile:{tile.Label}]]";
             if (match.Groups[1].Value.Equals("seen", StringComparison.OrdinalIgnoreCase))
             {
                 return reference;
             }
 
-            var link = $"{LinkPrefix}{channelId}/{tile.MessageId}";
+            var link = $"{LinkPrefix}{(tile.ChannelId == 0 ? channelId : tile.ChannelId)}/{tile.MessageId}";
             return BotMessages.ChatGptImageSource(tile.Number, link) + reference;
         });
     }

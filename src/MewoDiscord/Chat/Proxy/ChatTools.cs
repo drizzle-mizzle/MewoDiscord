@@ -22,6 +22,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
     internal ReportJob Job { get; } = job ?? new ReportJob();
     internal bool BareMention { get; init; }
+    internal bool PrivateReview => history?.Reviewing == true;
     internal Action? ImageStarted { get; init; }
     internal bool ImageRequested { get; private set; }
 
@@ -48,6 +49,10 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
         BareMention ? history == null ? "[bare mention; channel history unavailable]" :
             $"[bare mention by user {history.RequesterId}]" : null,
         history?.Hint,
+        history == null ? null : $"[message search scope: {ScopeName}; requester: self; audience: here]",
+        history?.PreviousSearch is { } last
+            ? $"[resuming message search: {JsonSerializer.Serialize(last.Query)}, author: {last.Author?.ToString() ?? "any"}, offset: {last.Offset}]" : null,
+        PrivateReview ? "[private preview only; prepare a complete publishable answer; omit private details unrelated to the request]" : null,
         BareMention ? null : history?.ImageSearchHint,
         history?.FollowUp == null ? null : $"[pending local summary: {history.ReportStart} to {history.ReportEnd}, end exclusive. Use summarize_period only if the requester confirms or asks to redo the previous summary.]",
         history?.PeriodHint is { } period ? $"{period}\n[message links: {history.LinkPrefix}CHANNEL_ID/MESSAGE_ID]" : null,
@@ -92,6 +97,17 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             return CanSend ? WithResults(turns) : null;
         }
 
+        if (history?.PreviousSearch is { } previous && Available().Contains("search_messages"))
+        {
+            await ExecuteAsync("search_messages", JsonSerializer.Serialize(new
+            {
+                query = previous.Query,
+                author = previous.Author?.ToString(),
+                offset = previous.Offset
+            }), automatic: true);
+            return CanSend ? WithResults(turns) : null;
+        }
+
         if (history?.DirectImageSearch == true && Available().Contains("search_images"))
         {
             await ExecuteAsync("search_images", "{}");
@@ -112,8 +128,11 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
                 Job.AccessDenied = true;
             }
 
-            BotLogger.Information("Чат: {Tool}, период {From} — {To}, каналов {Channels}, прочитано {Read}, пропущено {Skipped}",
+            if (!PrivateReview)
+            {
+                BotLogger.Information("Чат: {Tool}, период {From} — {To}, каналов {Channels}, прочитано {Read}, пропущено {Skipped}",
                 tool, history.ReportStart!, history.ReportEnd!, Job.Channels, Job.Read, history.Reports?.Skipped ?? 0);
+            }
         }
 
         return Job.Token.IsCancellationRequested || !Job.CanDeliver || Job.Channels == 0 || EmptyReport
@@ -127,7 +146,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             yield break;
         }
 
-        if (_reports?.PreviewOnly != true)
+        if (_reports?.PreviewOnly != true && !PrivateReview)
         {
             foreach (var name in _systemTools)
             {
@@ -181,12 +200,26 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             }
         }
 
-        if (references?.CanAttach == true)
+        if (history != null)
+        {
+            yield return "check_channel_access";
+            if (history.CanSearchMessages)
+            {
+                yield return "search_messages";
+            }
+
+            if (history.CanReadAround)
+            {
+                yield return "read_around";
+            }
+        }
+
+        if (references?.CanAttach == true && !PrivateReview)
         {
             yield return "attach_images";
         }
 
-        if (_budget.Available(true) > 0)
+        if (_budget.Available(true) > 0 && !PrivateReview)
         {
             if (references?.CanGetAvatar == true)
             {
@@ -199,34 +232,28 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             }
         }
 
-        if (_reports?.Explicit == true)
+        if (_reports?.Explicit == true && history?.HasSearchHits != true)
         {
             yield break;
         }
 
         if (history != null)
         {
-            if (history.CanSearchMessages)
-            {
-                yield return "search_messages";
-            }
-
-            if (history.CanReadAround)
-            {
-                yield return "read_around";
-            }
-
-            if (history.CanReadPeriod)
+            if (history.CanReadPeriod && _reports?.Explicit != true)
             {
                 yield return "read_period";
             }
 
-            if (history.More)
+            if (history.More && _reports?.Explicit != true)
             {
                 yield return "read_history";
             }
 
             yield return "read_messages";
+            if (history.HasSearchHits && _selected.Count < 10)
+            {
+                yield return "attach_search_image";
+            }
         }
 
         if (videos?.CanIdentify == true)
@@ -236,7 +263,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
         if (_budget.Available(true) > 0)
         {
-            if (history?.CanSearchImages == true && _remaining >= 4096)
+            if (history?.CanSearchImages == true && _reports?.Explicit != true && _remaining >= 4096)
             {
                 yield return "search_images";
             }
@@ -287,6 +314,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             result = name switch
             {
                 _ when _systemTools.Contains(name) => await SystemAsync(name, args),
+                "check_channel_access" => CheckAccess(args),
                 "list_channels" => new("user", _reports!.ListChannels(), []),
                 "read_channel" when summary => await ReportAsync(_reports!, [args.GetProperty("channel").GetString() ?? ""]),
                 "read_period" when summary => await ReportAsync(ChannelReports.Local(history!), []),
@@ -299,8 +327,13 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
                     ? scope : ChannelReports.Local(history!), ids, true),
                 "read_period" => new("user", await history!.ReadPeriodAsync(_remaining - 64), []),
                 "read_history" => new("user", await history!.ReadPageAsync(), []),
+                "search_messages" when Option("scope") is { } scope && scope != ScopeName ||
+                    args.EnumerateObject().Any(p => p.Name is not ("query" or "scope" or "ids" or "from" or "through" or "author" or "offset")) =>
+                    new("user", "[message search unavailable]", []),
                 "search_messages" => new("user", await history!.SearchMessagesAsync(Option("query"), Option("from"), Option("through"),
-                    Option("author"), args.TryGetProperty("offset", out var offset) ? offset.GetInt32() : 0), []),
+                    Option("author"), args.TryGetProperty("offset", out var offset) ? offset.GetInt32() : 0,
+                    args.TryGetProperty("ids", out _) ? Strings("ids") : null), []),
+                "attach_search_image" => await AttachSearchImageAsync(Option("file")),
                 "read_around" => new("user", await history!.ReadAroundAsync(Option("id")), []),
                 "read_messages" => new("user", await history!.ReadMessagesAsync(Strings("ids")), []),
                 "get_avatar" => await references!.AvatarAsync(Option("user") ?? "self",
@@ -355,6 +388,14 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
     internal ChatTurn IncludeResults(ChatTurn turn) => _inspections.Aggregate(turn, WithInspection);
 
-    internal ChatReply WithAttachments(ChatReply reply) =>
-        references != null && CanSend ? references.WithAttachments(reply) : reply;
+    internal ChatReply WithAttachments(ChatReply reply)
+    {
+        if (!CanSend)
+        {
+            return reply;
+        }
+
+        var result = !PrivateReview && references != null ? references.WithAttachments(reply) : reply;
+        return _selected.Count == 0 ? result : result with { Images = [.. result.Images, .. _selected.Values] };
+    }
 }

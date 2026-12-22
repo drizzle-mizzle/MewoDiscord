@@ -11,14 +11,14 @@ internal sealed partial class ChannelReports(
     Func<IReadOnlyList<ReportChannel>> list, Func<ulong, bool> allowed,
     Func<ulong, CancellationToken, ChannelHistory> open,
     Func<string, CancellationToken, Task<string>> summarize, string query, Func<bool>? ready = null,
-    ReportChannels? permissions = null)
+    ReportChannels? permissions = null, ChannelSelection? selection = null)
 {
     internal const int MaxChannels = 20;
     private const int MinimumBytes = 2048;
 
     private readonly HashSet<ulong> _exposed = [];
-    private readonly HashSet<ulong> _requested = [.. MentionRegex().Matches(query)
-        .Select(match => ulong.TryParse(match.Groups[1].Value, out var id) ? id : 0)];
+    private readonly HashSet<ulong> _requested = selection != null ? [.. selection.Ids] :
+        [.. MentionRegex().Matches(query).Select(match => ulong.TryParse(match.Groups[1].Value, out var id) ? id : 0)];
     private IReadOnlyList<ReportChannel>? _snapshot;
     private int _directReads;
 
@@ -26,11 +26,21 @@ internal sealed partial class ChannelReports(
 
     internal bool Ready => ready?.Invoke() ?? true;
 
-    internal bool Explicit { get; } = PreviewRegex().IsMatch(query) || MentionRegex().IsMatch(query) || GroupRegex().IsMatch(query);
+    internal bool Explicit { get; } = selection?.Explicit ?? (PreviewRegex().IsMatch(query) || MentionRegex().IsMatch(query) || GroupRequested(query));
+    internal ChannelSelection Selection { get; } = selection ?? ChannelSelection.Parse(query, []);
+    internal AccessRoute Route => permissions?.Decide() ?? AccessRoute.Direct;
+    internal bool Reviewing => permissions?.Reviewing == true;
+    internal static bool GroupRequested(string text) => AllChannelsRegex().IsMatch(text);
+
+    [GeneratedRegex(@"\bвсе[хм]?\s+(?:\w+\s+){0,2}канал\w*|\b(?:all|public)\s+channels\b|" +
+        @"\b(?:по\s+всему|на\s+вс[её]м)\s+сервер\w*|\b(?:поищи|ищи|найди)\s+(?:везде\b|во всех[\s.!?]*$)", RegexOptions.IgnoreCase)]
+    private static partial Regex AllChannelsRegex();
 
     internal bool PreviewOnly { get; } = IsPreview(query);
 
     internal static bool IsPreview(string text) => PreviewRegex().IsMatch(text);
+
+    internal static bool SummaryCommand(string text) => SummaryCommandRegex().IsMatch(text);
 
     internal static bool LocalOnly(string text) =>
         !text.Contains('#') && !GroupRegex().IsMatch(text) && (!Requested(text) || LocalSummaryRegex().IsMatch(text));
@@ -53,7 +63,26 @@ internal sealed partial class ChannelReports(
 
     internal int Skipped { get; private set; }
 
-    internal bool CanDeliver => _exposed.Count == 0 || _exposed.All(SnapshotAccess());
+    internal bool CanDeliver => (permissions == null || selection?.Scope != ChannelScope.Selected ||
+        Route == AccessRoute.Direct || Reviewing && Route == AccessRoute.Preview) &&
+        (_exposed.Count == 0 || _exposed.All(SnapshotAccess()));
+
+    internal ulong[] SearchTargets()
+    {
+        if (!Ready || !Explicit || !CanDeliver)
+        {
+            return [];
+        }
+
+        var ids = FilterSnapshot().Select(item => item.Id).ToArray();
+        return _requested.IsSubsetOf(ids) ? ids : [];
+    }
+
+    internal bool Track(IEnumerable<ulong> ids)
+    {
+        _exposed.UnionWith(ids);
+        return CanDeliver;
+    }
 
     private IReadOnlyList<ReportChannel> Snapshot => _snapshot ??=
         [.. list().Where(item => _requested.Count == 0 || _requested.Contains(item.Id)).DistinctBy(item => item.Id)];
@@ -83,11 +112,13 @@ internal sealed partial class ChannelReports(
     }
 
     internal static ChannelReports Create(SocketGuild guild, IGuildUser viewer, ulong destination, string query,
+        ChannelSelection selection, ulong? originalRequester,
         Func<ulong, Func<RestGuildChannel, bool>, CancellationToken, ChannelHistory> create)
     {
-        var channels = new ReportChannels(guild, viewer, destination, PublicOnly(query));
+        var channels = new ReportChannels(guild, viewer, destination, selection.Scope == ChannelScope.Public || PublicOnly(query),
+            selection, originalRequester);
         return new ChannelReports(channels.List, channels.Allowed, (id, token) =>
-            create(id, channels.Allowed, token), ReportReducer.DigestAsync, query, () => channels.Ready, channels);
+            create(id, channels.Allowed, token), ReportReducer.DigestAsync, query, () => channels.Ready, channels, selection);
     }
 
     private ReportChannel[] FilterSnapshot()
@@ -111,7 +142,7 @@ internal sealed partial class ChannelReports(
             string.Join('\n', items.Select(item => $"[channel {item.Id}] #{item.Name.ReplaceLineEndings(" ")}"));
     }
 
-    private static bool TryParseChannelId(string value, out ulong id)
+    internal static bool TryParseChannelId(string value, out ulong id)
     {
         var text = value.AsSpan().Trim();
         if (text is ['<', '#', .., '>'])
@@ -124,7 +155,7 @@ internal sealed partial class ChannelReports(
 
     internal async Task<string> ReadAsync(string channelId, int byteLimit)
     {
-        if (!CanRead || !Ready || !TryParseChannelId(channelId, out var id) ||
+        if (!CanRead || !Ready || !CanDeliver || selection?.Scope == ChannelScope.Current || !TryParseChannelId(channelId, out var id) ||
             !Snapshot.Any(channel => channel.Id == id) || !allowed(id))
         {
             return "[channel unavailable]";
@@ -154,7 +185,8 @@ internal sealed partial class ChannelReports(
 
     internal async Task<string> SummarizeAsync(string[] ids, int byteLimit, ReportJob? job = null, bool statistics = false)
     {
-        if (Ran || PreviewOnly || !Ready || ids.Length > MaxChannels || byteLimit < MinimumBytes + 512 || job?.Started == true)
+        if (Ran || PreviewOnly || !Ready || !CanDeliver || selection?.Scope == ChannelScope.Current ||
+            ids.Length > MaxChannels || byteLimit < MinimumBytes + 512 || job?.Started == true)
         {
             return "[report unavailable]";
         }
@@ -171,7 +203,8 @@ internal sealed partial class ChannelReports(
         }
 
         var selected = Snapshot.Where(item => filter.Count == 0 || filter.Contains(item.Id)).ToArray();
-        if (selected.Length == 0 || (filter.Count > 0 && selected.Length != filter.Count))
+        if (selected.Length == 0 || (filter.Count > 0 && selected.Length != filter.Count) ||
+            selection?.Scope == ChannelScope.Selected && !_requested.SetEquals(selected.Select(item => item.Id)))
         {
             return "[channel selection unavailable]";
         }
@@ -181,7 +214,7 @@ internal sealed partial class ChannelReports(
         var totalsBytes = statistics && selected.Length > 1 ? Math.Min(4096, (byteLimit - 256) / 4) : 0;
         var available = byteLimit - 256 - totalsBytes;
         var count = Math.Min(selected.Length, Math.Min(MaxChannels, available / (MinimumBytes + 256)));
-        if (count == 0)
+        if (count == 0 || Reviewing && count < selected.Length)
         {
             return "[report unavailable]";
         }
@@ -237,14 +270,14 @@ internal sealed partial class ChannelReports(
     {
         try
         {
-            if (!allowed(id))
+            if (!allowed(id) || Reviewing && !CanDeliver)
             {
                 job.AccessDenied = true;
                 return null;
             }
 
             var history = open(id, job.Token);
-            var result = await history.ReportAsync(job, bytes, statistics, summarize, () => allowed(id), direct);
+            var result = await history.ReportAsync(job, bytes, statistics, summarize, () => allowed(id) && (!Reviewing || CanDeliver), direct);
             if (!allowed(id))
             {
                 job.AccessDenied = true;
@@ -270,8 +303,8 @@ internal sealed partial class ChannelReports(
 
             var frame = new System.Diagnostics.StackTrace(ex, true).GetFrame(0);
             var method = frame?.GetMethod();
-            BotLogger.Warning("Чат: ошибка сводки канала {ChannelId} после чтения {Read} сообщений за запрос ({ErrorType}, {Type}.{Method}, строка {Line})",
-                id, job.Read, ex.GetType().Name, method?.DeclaringType?.Name ?? "?", method?.Name ?? "?", frame?.GetFileLineNumber() ?? 0);
+            BotLogger.Warning("Чат: ошибка сводки ({ErrorType}, {Type}.{Method}, строка {Line})",
+                ex.GetType().Name, method?.DeclaringType?.Name ?? "?", method?.Name ?? "?", frame?.GetFileLineNumber() ?? 0);
             return null;
         }
     }
@@ -290,7 +323,7 @@ internal sealed partial class ChannelReports(
     [GeneratedRegex(@"<#\d+>|\b(?:канал\w*|сервер\w*|list_channels|read_channel|summarize_channels)\b|#[\w-]+", RegexOptions.IgnoreCase)]
     private static partial Regex RequestedRegex();
 
-    [GeneratedRegex(@"\b(?:публичн|общедоступн|открыт)\w*\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(?:публичн|общедоступн|открыт)\w*\s+канал\w*|\bpublic\s+channels\b", RegexOptions.IgnoreCase)]
     private static partial Regex PublicRegex();
 
     [GeneratedRegex(@"\b(?:summarize_channels|read_channel)\b|\b(?:все[хм]?\s+(?:\w+\s+){0,2}канал|(?:по|на)\s+(?:всему\s+|всём\s+)?сервер)\w*", RegexOptions.IgnoreCase)]
