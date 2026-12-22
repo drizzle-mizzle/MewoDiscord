@@ -21,6 +21,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     private int _remaining = ExtraBytes;
 
     internal ReportJob Job { get; } = job ?? new ReportJob();
+    internal bool BareMention { get; init; }
     internal Action? ImageStarted { get; init; }
     internal bool ImageRequested { get; private set; }
 
@@ -44,8 +45,10 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
     internal string Hint => string.Join('\n', new[]
     {
+        BareMention ? history == null ? "[bare mention; channel history unavailable]" :
+            $"[bare mention by user {history.RequesterId}]" : null,
         history?.Hint,
-        history?.ImageSearchHint,
+        BareMention ? null : history?.ImageSearchHint,
         history?.FollowUp == null ? null : $"[pending local summary: {history.ReportStart} to {history.ReportEnd}, end exclusive. Use summarize_period only if the requester confirms or asks to redo the previous summary.]",
         history?.PeriodHint is { } period ? $"{period}\n[message links: {history.LinkPrefix}CHANNEL_ID/MESSAGE_ID]" : null,
         MemoryHint()
@@ -72,6 +75,23 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     internal async Task<IReadOnlyList<ChatTurn>?> PrepareAsync(IReadOnlyList<ChatTurn> turns)
     {
         Start(turns);
+        if (BareMention)
+        {
+            if (history == null || !Available().Contains("read_history"))
+            {
+                return turns;
+            }
+
+            _requiresHistory = true;
+            if (!CanSend)
+            {
+                return null;
+            }
+
+            await ExecuteAsync("read_history", "{}", automatic: true);
+            return CanSend ? WithResults(turns) : null;
+        }
+
         if (history?.DirectImageSearch == true && Available().Contains("search_images"))
         {
             await ExecuteAsync("search_images", "{}");
@@ -159,11 +179,29 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             {
                 yield return "summarize_channels";
             }
+        }
 
-            if (reports.Explicit)
+        if (references?.CanAttach == true)
+        {
+            yield return "attach_images";
+        }
+
+        if (_budget.Available(true) > 0)
+        {
+            if (references?.CanGetAvatar == true)
             {
-                yield break;
+                yield return "get_avatar";
             }
+
+            if (references?.CanSearch == true)
+            {
+                yield return "search_web_images";
+            }
+        }
+
+        if (_reports?.Explicit == true)
+        {
+            yield break;
         }
 
         if (history != null)
@@ -188,16 +226,6 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
         if (_budget.Available(true) > 0)
         {
-            if (references?.CanGetAvatar == true)
-            {
-                yield return "get_avatar";
-            }
-
-            if (references?.CanSearch == true)
-            {
-                yield return "search_web_images";
-            }
-
             if (history?.CanSearchImages == true && _remaining >= 4096)
             {
                 yield return "search_images";
@@ -220,7 +248,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
         }
     }
 
-    internal async Task<ChatTurn> ExecuteAsync(string name, string arguments)
+    internal async Task<ChatTurn> ExecuteAsync(string name, string arguments, bool automatic = false)
     {
         if (!Available().Contains(name))
         {
@@ -238,7 +266,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
             string? Option(string key) => args.TryGetProperty(key, out var value) ? value.GetString() : null;
 
-            _requiresHistory |= name is "search_images" or "inspect_images" || name == "get_avatar" && history != null &&
+            _requiresHistory |= name is "read_history" or "read_messages" or "search_images" or "inspect_images" || name == "get_avatar" && history != null &&
                 ulong.TryParse(Option("user"), out var userId) && history.HasVisibleAuthor(userId);
             var summary = history?.CanReadPeriod == true && ChannelReports.WantsSummary(history.Query);
             var reportBytes = _remaining - 64;
@@ -262,7 +290,9 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
                 "read_period" => new("user", await history!.ReadPeriodAsync(_remaining - 64), []),
                 "read_history" => new("user", await history!.ReadPageAsync(), []),
                 "read_messages" => new("user", await history!.ReadMessagesAsync(Strings("ids")), []),
-                "get_avatar" => await references!.AvatarAsync(Option("user") ?? "self", _budget, Job.Token),
+                "get_avatar" => await references!.AvatarAsync(Option("user") ?? "self",
+                    args.TryGetProperty("attach", out var attach) && attach.GetBoolean(), _budget, Job.Token),
+                "attach_images" => references!.Attach(Strings("ids")),
                 "search_web_images" => await references!.SearchAsync(Option("query") ?? "", _budget, Job.Token),
                 "search_images" => await history!.SearchImagesAsync(_budget, Option("mode"), Option("from"), Option("through"), Option("author")),
                 "inspect_images" => await history!.InspectAsync(Strings("files"), _budget),
@@ -280,11 +310,13 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             result = new("user", "[tool failed or invalid arguments]", []);
         }
 
-        var text = ChatInputBudget.LimitText(result.Text, _remaining - 64);
-        _remaining -= Encoding.UTF8.GetByteCount(text) + 64;
+        var prefix = automatic ? $"[automatic tool: {name}]\n" : "";
+        var overhead = Encoding.UTF8.GetByteCount(prefix) + 64;
+        var text = ChatInputBudget.LimitText(result.Text, _remaining - overhead);
+        _remaining -= Encoding.UTF8.GetByteCount(text) + overhead;
         result = result with { Text = text.Length < result.Text.Length ? text + "\n[truncated: context limit]" : text };
         TrackOperation(name, result, text.Length < result.Text.Length);
-        _results.Add(result);
+        _results.Add(automatic ? result with { Text = prefix + result.Text } : result);
         if (name is "search_images" or "inspect_images" or "open_video" or "inspect_video" or "identify_music")
         {
             _inspections.Add(result);
@@ -309,4 +341,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     }
 
     internal ChatTurn IncludeResults(ChatTurn turn) => _inspections.Aggregate(turn, WithInspection);
+
+    internal ChatReply WithAttachments(ChatReply reply) =>
+        references != null && CanSend ? references.WithAttachments(reply) : reply;
 }

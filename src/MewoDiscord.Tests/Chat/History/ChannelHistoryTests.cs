@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using MewoDiscord.Chat;
 using MewoDiscord.Chat.History;
+using MewoDiscord.Chat.Memory;
 using MewoDiscord.Chat.Proxy;
 using static MewoDiscord.Chat.Proxy.ChatGptClient;
 
@@ -10,6 +11,111 @@ namespace MewoDiscord.Tests.Chat.History;
 [Trait("Category", "Offline")]
 public class ChannelHistoryTests
 {
+    [Theory]
+    [InlineData("<@123>", false, false, true)]
+    [InlineData("  <@!123>\n", false, false, true)]
+    [InlineData("<@123> <@123>", false, false, true)]
+    [InlineData("<@123> что скажешь?", false, false, false)]
+    [InlineData("<@123> <@456>", false, false, false)]
+    [InlineData("<@123>", true, false, false)]
+    [InlineData("<@123>", false, true, false)]
+    [InlineData("<@456>", false, false, false)]
+    [InlineData(" ", false, false, false)]
+    public void АвточтениеТолькоДляОтдельногоУпоминания(string content, bool reply, bool media, bool expected) =>
+        Assert.Equal(expected, ChatGptSessionHandler.IsBareMention(content, 123, reply, media));
+
+    [Fact]
+    public async Task УпоминаниеЧитаетСтраницуДоПервогоЗапросаИПродолжаетСЕёГраницы()
+    {
+        var calls = new List<(ulong, int)>();
+        var history = new ChannelHistory(1, 2, 1, 100, 25, (before, count) =>
+        {
+            calls.Add((before, count));
+            return Task.FromResult<IReadOnlyList<ChannelMessage>>([.. Enumerable.Range((int)before - count, count)
+                .Select(i => Item((ulong)i) with { AuthorId = i == 98 ? 8UL : 7UL, ReplyTo = i == 99 ? 98UL : null })]);
+        }, _ => throw new InvalidOperationException())
+        { RequesterId = 7 };
+        var memory = new SessionMemory();
+        var tools = new ChatTools(null, history, memory: memory) { BareMention = true };
+        var turn = new ChatTurn("user", "[Alex]\n@Mewo", []);
+        var selected = turn with { Text = tools.Hint + "\n" + turn.Text };
+        Assert.Contains("[bare mention by user 7]", selected.Text);
+        Assert.Contains("0 unread messages", selected.Text);
+        var prepared = Assert.Single((await tools.PrepareAsync([selected]))!);
+        Assert.Equal([(100UL, 20)], calls);
+        Assert.Equal("read_history", Assert.Single(memory.Operations).Tool);
+        Assert.Contains("[automatic tool: read_history]", prepared.Text);
+        Assert.Contains("[user 7] [replies to 98] [files: 1=image]", prepared.Text);
+        Assert.True(prepared.Text.IndexOf("item-80", StringComparison.Ordinal) < prepared.Text.IndexOf("item-99", StringComparison.Ordinal));
+        Assert.DoesNotContain("item-79", prepared.Text);
+        Assert.DoesNotContain("secret", prepared.Text);
+        Assert.Empty(prepared.ImageDataUrls);
+        Assert.Equal(5, history.Remaining);
+        var prompt = BuildSystemPrompt("Mewo", true);
+        Assert.Contains("одним упоминанием", prompt);
+        Assert.DoesNotContain("одним упоминанием", BuildSystemPrompt("Mewo"));
+        Assert.Contains("item-99", BuildResponsesRequestJson("m", 100, [], prepared, prompt));
+        var fallback = Assert.Single(tools.WithResults([selected]));
+        Assert.Equal(prepared.Text, fallback.Text);
+        Assert.Contains("item-99", BuildChatRequestJson("m", 100, [], fallback, prompt));
+        Assert.Contains("item-99", (await tools.ExecuteAsync("read_messages", """{"ids":["99"]}""")).Text);
+        var older = await tools.ExecuteAsync("read_history", "{}");
+        Assert.Contains("item-79", older.Text);
+        Assert.DoesNotContain("item-80", older.Text);
+        Assert.Equal([(100UL, 20), (80UL, 5)], calls);
+        Assert.DoesNotContain("read_history", tools.Available());
+        Assert.Same(turn, tools.IncludeResults(turn));
+    }
+
+    [Theory]
+    [InlineData(false, "empty")]
+    [InlineData(true, "tool_failed")]
+    public async Task ПустаяСтраницаИОшибкаЧтенияРазличимыПриУпоминании(bool failure, string code)
+    {
+        var history = new ChannelHistory(1, 2, 90, 100, 20, (_, _) =>
+            failure ? throw new IOException("private") : Task.FromResult<IReadOnlyList<ChannelMessage>>([Item(90), Item(100)]),
+            _ => throw new InvalidOperationException());
+        var memory = new SessionMemory();
+        var tools = new ChatTools(null, history, memory: memory) { BareMention = true };
+        var prepared = Assert.Single((await tools.PrepareAsync([new("user", "@Mewo", [])]))!);
+        Assert.Contains(failure ? "tool failed" : "0 messages", prepared.Text);
+        Assert.DoesNotContain("private", prepared.Text);
+        Assert.DoesNotContain("item-", prepared.Text);
+        var operation = Assert.Single(memory.Operations);
+        Assert.Equal(code, operation.Code);
+        Assert.Equal(failure ? "error" : "success", operation.Status);
+    }
+
+    [Fact]
+    public async Task АвточтениеСоблюдаетОтключениеИсторииИОтзывДоступа()
+    {
+        var turn = new ChatTurn("user", "@Mewo", []);
+        var off = new ChatTools(null, null) { BareMention = true };
+        Assert.Same(turn, Assert.Single((await off.PrepareAsync([turn]))!));
+        Assert.Contains("channel history unavailable", off.Hint);
+        Assert.False(off.Used);
+        var allowed = false;
+        var reads = 0;
+        var history = new ChannelHistory(1, 2, 1, 50, 20, (_, _) =>
+        {
+            reads++;
+            allowed = false;
+            return Task.FromResult<IReadOnlyList<ChannelMessage>>([Item(49)]);
+        }, _ => throw new InvalidOperationException())
+        { CheckLocalAccess = () => allowed };
+        Assert.Null(await new ChatTools(null, history) { BareMention = true }.PrepareAsync([turn]));
+        Assert.Equal(0, reads);
+        allowed = true;
+        var ordinary = new ChatTools(null, history);
+        Assert.Same(turn, Assert.Single((await ordinary.PrepareAsync([turn]))!));
+        Assert.Equal(0, reads);
+        var tools = new ChatTools(null, history) { BareMention = true };
+        Assert.Null(await tools.PrepareAsync([turn]));
+        Assert.False(tools.CanSend);
+        Assert.False(tools.CanDeliver);
+        Assert.Equal(1, reads);
+    }
+
     [Fact]
     public async Task ПодсказкаО150СообщенияхОбновляетсяБезВыгрузкиТекстов()
     {

@@ -93,6 +93,11 @@ reaction appears after two seconds. Mewo removes only its own reaction.
 
 ### Combining images
 
+Ask `Покажи мою аватарку` or `Пришли аватарку @друга` to get the Discord avatar
+as a 512 px PNG. This works without web search. Ask for a description or an edit
+to use the avatar without reposting it. Mewo can also attach photos it selects
+from web search results.
+
 In an active chat, try `Найди фото музыканта в интернете и замени его персонажем с моей аватарки`.
 Mewo can use the author's avatar, a mentioned participant's avatar or the avatar of
 someone found in channel history. It can combine these with uploads, video frames
@@ -116,6 +121,12 @@ under `[CHATGPT_SETTINGS]` to disable this behavior. It also requires channel hi
 Mention Mewo or reply to its latest answer and ask about the conversation, for example
 `Он прав?` or `Из какого аниме он кидал картинки?`. Ask `Покажи сообщение с Hellsing`
 to get a Discord link and file numbers.
+
+In an active session, mention Mewo on its own to bring it into the discussion.
+Mewo reads up to 20 preceding messages from this channel before answering, even
+when the activity cache is empty. It can then request older messages or inspect
+specific files. Replies and messages with attachments keep their own context.
+This works independently of `AutoContinue` and respects `ChannelHistoryLimit`.
 
 Mewo sends a count of recent messages, files and authors to the model. The count is
 approximate after restarts and long gaps. The model can request earlier messages in

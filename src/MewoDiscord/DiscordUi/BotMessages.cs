@@ -303,6 +303,9 @@ public static class BotMessages
     public static string ChatGptImageTooBig(string size) =>
         Format(nameof(ChatGptImageTooBig), ("{size}", size));
 
+    public static string ChatGptAttachmentLimit(int count) =>
+        Format(nameof(ChatGptAttachmentLimit), ("{count}", count.ToString()));
+
     public static string ChatGptImageSource(int number, string link) =>
         Format(nameof(ChatGptImageSource), ("{number}", number.ToString()), ("{link}", link));
 

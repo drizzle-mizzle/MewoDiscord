@@ -15,6 +15,8 @@ internal sealed class ReferenceImages(Func<string, string?> avatar,
     Func<string, CancellationToken, Task<IReadOnlyList<WebPhoto>>>? search, HttpClient? client = null)
 {
     private const int ImageLimit = 2 * 1024 * 1024;
+    private readonly Dictionary<string, string> _loaded = [];
+    private readonly List<string> _attachments = [];
     private static readonly HttpClient _publicHttp = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
@@ -53,7 +55,46 @@ internal sealed class ReferenceImages(Func<string, string?> avatar,
     internal bool CanGetAvatar { get; private set; } = true;
     internal bool CanSearch { get; private set; } = search != null;
 
-    internal async Task<ChatTurn> AvatarAsync(string user, ChatInputBudget budget, CancellationToken token)
+    internal bool CanAttach => _loaded.Count > _attachments.Count;
+
+    internal ChatTurn Attach(string[] ids)
+    {
+        if (ids.Length is < 1 or > 4 || ids.Any(id => string.IsNullOrEmpty(id) || !_loaded.ContainsKey(id)))
+        {
+            return new("user", $"[invalid image selection; available: {string.Join(", ", _loaded.Keys)}]", []);
+        }
+
+        foreach (var id in ids)
+        {
+            if (!_attachments.Contains(id))
+            {
+                _attachments.Add(id);
+            }
+        }
+
+        return new("user", $"[queued for the Discord reply: {string.Join(", ", _attachments)}]", []);
+    }
+
+    internal ChatReply WithAttachments(ChatReply reply)
+    {
+        if (_attachments.Count == 0 || reply.Unauthorized || reply.Failure != null)
+        {
+            return reply;
+        }
+
+        var images = reply.Images.ToList();
+        foreach (var id in _attachments)
+        {
+            if (ParseImageDataUrl(_loaded[id]) is { } image)
+            {
+                images.Add(image with { ReferenceId = id });
+            }
+        }
+
+        return reply with { Images = images };
+    }
+
+    internal async Task<ChatTurn> AvatarAsync(string user, bool attach, ChatInputBudget budget, CancellationToken token)
     {
         if (!CanGetAvatar || avatar(user) is not { } address ||
             !Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Host is not ("cdn.discordapp.com" or "media.discordapp.net"))
@@ -63,8 +104,14 @@ internal sealed class ReferenceImages(Func<string, string?> avatar,
 
         CanGetAvatar = false;
         var image = await ReadAsync(url, false, budget, token);
-        return image == null ? new("user", "[avatar unavailable]", []) :
-            new("user", "[Discord avatar reference]", [image]);
+        if (image == null)
+        {
+            return new("user", "[avatar unavailable]", []);
+        }
+
+        _loaded.Add("avatar", image);
+        var delivery = attach ? Attach(["avatar"]).Text : "[to show this image use attach_images with ids=[\"avatar\"]]";
+        return new("user", $"[Discord avatar reference; id: avatar] {delivery}", [image]);
     }
 
     internal async Task<ChatTurn> SearchAsync(string query, ChatInputBudget budget, CancellationToken token)
@@ -96,7 +143,9 @@ internal sealed class ReferenceImages(Func<string, string?> avatar,
 
             urls.Add(image);
             var source = Uri.TryCreate(photo.Source, UriKind.Absolute, out var page) && Allowed(page) ? page : url;
-            labels.Add($"[web photo {urls.Count}; source: {source.GetLeftPart(UriPartial.Path)}]");
+            var id = $"web{urls.Count}";
+            _loaded.Add(id, image);
+            labels.Add($"[web photo {urls.Count}; id: {id}; source: {source.GetLeftPart(UriPartial.Path)}]");
         }
 
         return urls.Count == 0 ? new("user", "[web photos unavailable]", []) :

@@ -15,6 +15,7 @@ namespace MewoDiscord.Chat;
 public static partial class ChatGptSessionHandler
 {
     private const ulong FallbackUploadLimit = 10 * 1024 * 1024;
+    private const int MaxAttachments = 10;
 
     internal record TurnRequest(
         ulong RequesterId,
@@ -22,7 +23,8 @@ public static partial class ChatGptSessionHandler
         IReadOnlyList<ChatGptClient.InputFile> Files,
         ChatGptClient.ChatContext Context,
         IReadOnlyDictionary<string, ulong> Mentionable,
-        VideoTurn? Videos = null, ChannelHistory? History = null, ReferenceImages? References = null, bool EditingImage = false);
+        VideoTurn? Videos = null, ChannelHistory? History = null, ReferenceImages? References = null, bool EditingImage = false,
+        bool BareMention = false);
 
     public static async Task<bool> TryHandleAsync(SocketUserMessage message, DiscordSocketRestClient rest)
     {
@@ -192,14 +194,18 @@ public static partial class ChatGptSessionHandler
 
             entry.Conversation = null;
             var current = ChatMessageContent.Read(message);
+            var bareMention = guild != null && IsBareMention(message.Content, guild.CurrentUser.Id, message.Reference?.MessageId.IsSpecified == true,
+                message.Attachments.Count > 0 || message.Embeds.Count > 0 || message.Components.Count > 0 ||
+                message.Stickers.Count > 0 || message.Poll != null);
             var text = DiscordMentions.Humanize(current.Text, message, guild);
             List<ChatGptClient.InputFile> files = [];
             var budget = new ChatInputBudget();
             using var typing = message.Channel.EnterTypingState();
             history ??= guild == null ? null : await ChannelHistory.CreateAsync(message, guild, rest, entry, retry, job.Token);
 
-            history?.BindImageFollowUp(entry.Runtime.History, entry.LastMessageId, quoted == null && message.Attachments.Count == 0);
-            if (quoted == null && message.Attachments.Count == 0)
+            var followUp = !bareMention && quoted == null && message.Attachments.Count == 0;
+            history?.BindImageFollowUp(entry.Runtime.History, entry.LastMessageId, followUp);
+            if (followUp)
             {
                 history?.BindReportFollowUp(entry.Runtime.History.LastOrDefault(), entry.LastMessageId);
             }
@@ -226,7 +232,7 @@ public static partial class ChatGptSessionHandler
                 var fresh = await FetchFreshAsync(rest, message.Channel.Id, id);
                 return fresh == null ? null : ChatMedia.Read(fresh);
             });
-            var videos = new VideoTurn(resolver, quoted == null ? entry.Runtime.Videos : null);
+            var videos = new VideoTurn(resolver, quoted == null && !bareMention ? entry.Runtime.Videos : null);
             var reader = new ChatMediaReader(resolver, videos, files, budget);
             await using (LoadingReaction.ForRequest(message))
             {
@@ -261,6 +267,7 @@ public static partial class ChatGptSessionHandler
             {
                 Videos = videos,
                 History = history,
+                BareMention = bareMention,
                 References = ReferenceImages.ForMessage(message, quoted?.Author, history)
             }, job);
             if (AppConfig.ChatGptSettings.AutoContinue && history != null && sent?.Content is { Length: > 0 } answer &&
@@ -339,7 +346,7 @@ public static partial class ChatGptSessionHandler
     {
         var text = string.IsNullOrEmpty(request.Videos?.Summary) ? request.Text : request.Videos.Summary + "\n" + request.Text;
         var turn = ChatGptClient.PrepareUserTurn(text, request.Files, request.Context);
-        if (request.Videos?.Summary.Length > 0)
+        if (request.BareMention || request.Videos?.Summary.Length > 0)
         {
             turn = turn with { AllowCarryImage = false };
         }
@@ -350,7 +357,7 @@ public static partial class ChatGptSessionHandler
             request.History?.Clock, job, request.EditingImage);
         var tools = new ChatTools(request.Videos, request.History, SnowflakeUtils.FromSnowflake(referenceMessageId), job,
             entry.Runtime.Memory, request.References)
-        { ImageStarted = progress.ImageStarted };
+        { ImageStarted = progress.ImageStarted, BareMention = request.BareMention };
         tools.RecordMedia();
         var reports = request.History?.Reports;
         Task<IUserMessage?> NoticeAsync(string reason) =>
@@ -434,7 +441,7 @@ public static partial class ChatGptSessionHandler
         }
 
         turn = tools.Remember(tools.IncludeResults(turn), referenceMessageId, request.Text, request.Context,
-            reply.Images.Count > 0) with
+            reply.Images.Any(image => image.ReferenceId == null)) with
         { VideoUpdate = request.Videos?.Current };
 
         reply = tools.ResolveImageLinks(reply);
@@ -504,22 +511,34 @@ public static partial class ChatGptSessionHandler
 
         var uploadLimit = DiscordLimits.UploadLimit(channel, FallbackUploadLimit);
         var images = new List<ChatGptClient.GeneratedImage>();
-        var oversized = new List<string>();
+        var warnings = new List<string>();
 
         foreach (var image in reply.Images)
         {
+            if (images.Count == MaxAttachments)
+            {
+                warnings.Add(BotMessages.ChatGptAttachmentLimit(MaxAttachments));
+                break;
+            }
+
             if ((ulong)image.Content.Length <= uploadLimit)
             {
                 images.Add(image);
             }
             else
             {
-                oversized.Add(BotMessages.ChatGptImageTooBig(DiscordLimits.FormatSize(image.Content.Length)));
+                warnings.Add(BotMessages.ChatGptImageTooBig(DiscordLimits.FormatSize(image.Content.Length)));
             }
         }
 
-        var notice = oversized.Count > 0 ? BotEmbeds.Warning(string.Join('\n', oversized)) : null;
+        var notice = warnings.Count > 0 ? BotEmbeds.Warning(string.Join('\n', warnings)) : null;
         var chunks = job.Started ? ReportLayout.Split(replyText) : BotLogger.SplitMessage(replyText);
+        string? caption = null;
+        if (chunks.Count == 1 && images.Any(image => image.ReferenceId != null))
+        {
+            caption = chunks[0];
+            chunks.Clear();
+        }
 
         if (chunks.Count == 0 && images.Count == 0)
         {
@@ -554,11 +573,11 @@ public static partial class ChatGptSessionHandler
             }
 
             var attachments = images.Select((image, i) =>
-                new FileAttachment(new MemoryStream(image.Content), BuildImageFileName(image.MimeType, i))).ToList();
+                new FileAttachment(new MemoryStream(image.Content), BuildImageFileName(image, i))).ToList();
 
             try
             {
-                return await channel.SendFilesAsync(attachments, embed: notice,
+                return await channel.SendFilesAsync(attachments, text: caption, embed: notice,
                     allowedMentions: allowedMentions, messageReference: reference);
             }
             finally
@@ -633,6 +652,9 @@ public static partial class ChatGptSessionHandler
         return null;
     }
 
+    internal static bool IsBareMention(string content, ulong botId, bool reply, bool hasContent) =>
+        !reply && !hasContent && !string.IsNullOrWhiteSpace(content) && StripBotMention(content, botId).Length == 0;
+
     internal static string StripBotMention(string content, ulong botId)
     {
         return BotMentionRegex().Replace(content, match =>
@@ -701,9 +723,9 @@ public static partial class ChatGptSessionHandler
     private static MessageReference BuildReference(ulong referenceMessageId) =>
         new(referenceMessageId, failIfNotExists: false);
 
-    private static string BuildImageFileName(string mime, int index)
+    internal static string BuildImageFileName(ChatGptClient.GeneratedImage image, int index)
     {
-        var extension = mime switch
+        var extension = image.MimeType switch
         {
             "image/jpeg" => "jpg",
             "image/webp" => "webp",
@@ -711,7 +733,8 @@ public static partial class ChatGptSessionHandler
             _ => "png"
         };
 
-        return index == 0 ? $"gpt-image.{extension}" : $"gpt-image-{index + 1}.{extension}";
+        var name = image.ReferenceId ?? (index == 0 ? "gpt-image" : $"gpt-image-{index + 1}");
+        return $"{name}.{extension}";
     }
 
     [GeneratedRegex(@"<@!?(\d+)>")]

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using MewoDiscord.Chat;
+using MewoDiscord.Chat.History;
 using MewoDiscord.Chat.Proxy;
 using static MewoDiscord.Chat.Proxy.ChatGptClient;
 
@@ -11,6 +13,136 @@ public class ReferenceImagesTests
 {
     private static readonly byte[] _photo = [0xff, 0xd8, 0xff, 7];
     private static readonly byte[] _avatar = [137, 80, 78, 71, 13, 10, 26, 10];
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ПоказАватаркиБезПоискаИГенерацииПрикладываетСкачанныйФайл(bool responses)
+    {
+        var downloads = 0;
+        using var http = new HttpClient(new Handler(_ =>
+        {
+            downloads++;
+            return new ByteArrayContent(_avatar);
+        }));
+        var references = new ReferenceImages(user => user == "self" ? "https://cdn.discordapp.com/avatar.png" : null, null, http);
+        var tools = new ChatTools(null, null, references: references);
+        var turn = new ChatTurn("user", "[Lycoris] Покажи мою аватарку", []);
+        var request = responses ? BuildResponsesRequestJson("m", 100, [], turn) : BuildChatRequestJson("m", 100, [], turn);
+        var step = 0;
+        var result = await PostWithInspectionAsync(responses ? "/v1/responses" : "/v1/chat/completions", request, tools, json =>
+        {
+            if (step++ == 0)
+            {
+                Assert.Contains("get_avatar", json);
+                Assert.Contains("\"attach\"", json);
+                Assert.DoesNotContain("attach_images", tools.Available());
+                const string name = "get_avatar";
+                const string arguments = """{"user":"self","attach":true}""";
+                var body = responses
+                    ? JsonSerializer.Serialize(new { output = new[] { new { type = "function_call", call_id = "1", name, arguments } } })
+                    : JsonSerializer.Serialize(new { choices = new[] { new { message = new { tool_calls = new[] { new { id = "1", type = "function", function = new { name, arguments } } } } } } });
+                return Task.FromResult(new ProxyResponse(body));
+            }
+
+            Assert.Contains("queued for the Discord reply", json);
+            Assert.DoesNotContain("attach_images", tools.Available());
+            return Task.FromResult(new ProxyResponse(responses ? """{"output_text":"Вот!"}""" : """{"choices":[{"message":{"content":""}}]}"""));
+        });
+
+        var parsed = responses ? ParseResponsesResponse(result.Body!).Reply : ParseChatResponse(result.Body!);
+        var reply = AddAttachments(parsed, tools);
+        var avatar = Assert.Single(reply.Images);
+        Assert.Equal("avatar.png", ChatGptSessionHandler.BuildImageFileName(avatar, 0));
+        Assert.Equal(_avatar, avatar.Content);
+        Assert.Equal(1, downloads);
+        Assert.Equal(2, step);
+        Assert.Empty(tools.IncludeResults(turn).ImageDataUrls);
+        var session = new ChatGptSession();
+        session.Commit(turn, reply);
+        Assert.Null(session.LastImage);
+        Assert.EndsWith("[attached references: avatar]", session.History[^1].Text);
+        Assert.DoesNotContain("generated images", session.History[^1].Text);
+    }
+
+    [Fact]
+    public async Task ПослеОсмотраПрикладываетТолькоВыбранныеИсходникиБезДублейИПовторногоСкачивания()
+    {
+        var downloads = 0;
+        using var http = new HttpClient(new Handler(url =>
+        {
+            downloads++;
+            return new ByteArrayContent(url.Host == "cdn.discordapp.com" ? _avatar : _photo);
+        }));
+        var references = new ReferenceImages(user => user == "Alex" ? "https://cdn.discordapp.com/avatar.png" : null,
+            (_, _) => Task.FromResult<IReadOnlyList<WebPhoto>>([new("https://site.example/1", null), new("https://site.example/2", null)]), http);
+        var tools = new ChatTools(null, null, references: references);
+        await tools.ExecuteAsync("get_avatar", """{"user":"Alex"}""");
+        var photos = await tools.ExecuteAsync("search_web_images", """{"query":"band"}""");
+        Assert.Contains("web2", photos.Text);
+        Assert.Contains("attach_images", tools.Available());
+        var text = new ChatReply("Описание", []);
+        Assert.Empty(AddAttachments(text, tools).Images);
+        var invalid = await tools.ExecuteAsync("attach_images", """{"ids":["web1","https://site.example/3"]}""");
+        Assert.Contains("invalid image selection", invalid.Text);
+        Assert.Empty(AddAttachments(text, tools).Images);
+        await tools.ExecuteAsync("attach_images", """{"ids":["web2","avatar","web2"]}""");
+        var generated = new GeneratedImage([1, 2, 3], "image/png", null);
+        var reply = AddAttachments(new("Монтаж", [generated]), tools);
+        Assert.Equal(3, downloads);
+        Assert.Equal(3, reply.Images.Count);
+        Assert.Equal("web2.jpg", ChatGptSessionHandler.BuildImageFileName(reply.Images[1], 1));
+        Assert.Equal(_photo, reply.Images[1].Content);
+        Assert.Equal(_avatar, reply.Images[2].Content);
+        var session = new ChatGptSession();
+        session.Commit(new("user", "Покажи монтаж и исходники", []), reply);
+        Assert.Same(generated, session.LastImage);
+        Assert.EndsWith("[generated images: 1]\n[attached references: web2, avatar]", session.History[^1].Text);
+        Assert.Empty(AddAttachments(ParseChatResponse("bad json"), tools).Images);
+        Assert.Empty(AddAttachments(new("", [], Unauthorized: true), tools).Images);
+        tools.Job.Cancel();
+        Assert.Empty(AddAttachments(text, tools).Images);
+    }
+
+    [Fact]
+    public async Task УпоминаниеКаналаНеСкрываетАватаркуИПовторноПроверяетсяДоступ()
+    {
+        var allowed = true;
+        var reports = new ChannelReports(() => [new(43, "чат")], _ => allowed,
+            (_, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(), "В <#43> покажи мою аватарку");
+        var history = new ChannelHistory(1, 2, 10, 100, 160, (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException())
+        { Reports = reports };
+        using var http = new HttpClient(new Handler(_ => new ByteArrayContent(_avatar)));
+        var tools = new ChatTools(null, history,
+            references: new ReferenceImages(_ => "https://cdn.discordapp.com/avatar.png", null, http));
+        Assert.Contains("get_avatar", tools.Available());
+        Assert.DoesNotContain("read_history", tools.Available());
+        await tools.ExecuteAsync("list_channels", "{}");
+        await tools.ExecuteAsync("get_avatar", "{}");
+        await tools.ExecuteAsync("attach_images", """{"ids":["avatar"]}""");
+        Assert.Single(AddAttachments(new("", []), tools).Images);
+        allowed = false;
+        Assert.False(tools.CanDeliver);
+        Assert.Empty(AddAttachments(new("", []), tools).Images);
+    }
+
+    [Fact]
+    public async Task ИсходникМожноПриложитьДажеПослеИсчерпанияЛимитаВходныхКартинок()
+    {
+        using var http = new HttpClient(new Handler(_ => new ByteArrayContent(_avatar)));
+        var references = new ReferenceImages(_ => "https://cdn.discordapp.com/avatar.png", null, http);
+        var tools = new ChatTools(null, null, references: references);
+        tools.Start([new("user", "Покажи", [.. Enumerable.Repeat(BuildDataUrl("image/png", _avatar), MaxImagesPerRequest - 1)])]);
+        await tools.ExecuteAsync("get_avatar", "{}");
+        Assert.Contains("attach_images", tools.Available());
+        await tools.ExecuteAsync("attach_images", """{"ids":["avatar"]}""");
+        Assert.Single(AddAttachments(new("", []), tools).Images);
+        Assert.DoesNotContain("attach_images", tools.Available());
+        var next = new ChatTools(null, null, references: new ReferenceImages(_ => null, null, http));
+        Assert.DoesNotContain("attach_images", next.Available());
+        Assert.Empty(AddAttachments(new("", []), next).Images);
+    }
 
     [Fact]
     public async Task МодельНаходитФотоБерётАватаркуИПолучаетОбаОбразцаДляПравки()

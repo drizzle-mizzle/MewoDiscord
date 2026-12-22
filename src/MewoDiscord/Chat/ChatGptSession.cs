@@ -37,9 +37,9 @@ public class ChatGptSession
         var trace = turn.Trace == null ? null : Memory.Observe(turn.Trace, turn.Text, text, deliveredId);
         Append(turn with { VideoUpdate = null, Trace = trace });
         Append(new ChatGptClient.ChatTurn("assistant", text, [], Trace: trace == null ? null : trace with { Brief = null }));
-        if (delivered.Images.Count > 0)
+        if (delivered.Images.LastOrDefault(image => image.ReferenceId == null) is { } generated)
         {
-            LastImage = delivered.Images[^1];
+            LastImage = generated;
             ImageChannels = trace?.Channels ?? [];
         }
 

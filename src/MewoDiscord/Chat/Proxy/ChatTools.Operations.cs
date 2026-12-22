@@ -73,7 +73,9 @@ internal sealed partial class ChatTools
             "[channel unavailable]" or "[channel selection unavailable]" => "channel_unavailable",
             "[tool failed or invalid arguments]" => "tool_failed",
             "[history exhausted]" => "history_exhausted",
+            _ when name == "read_history" && first.StartsWith("[channel history: 0 messages,", StringComparison.Ordinal) => "empty",
             "[invalid image search arguments]" => "invalid_arguments",
+            _ when name == "attach_images" && first.StartsWith("[invalid image selection", StringComparison.Ordinal) => "invalid_arguments",
             _ when name is "get_avatar" or "search_web_images" && result.ImageDataUrls.Count == 0 => "source_unavailable",
             "[image search author unavailable or ambiguous]" => "invalid_arguments",
             "[no matching image search to continue]" => "unavailable",
@@ -90,7 +92,7 @@ internal sealed partial class ChatTools
         };
         var state = outcome switch
         {
-            "ok" or "match" or "no_match" or "history_exhausted" => "success",
+            "ok" or "match" or "no_match" or "history_exhausted" or "empty" => "success",
             "partial_coverage" or "no_frames" => "partial",
             _ => "error"
         };
