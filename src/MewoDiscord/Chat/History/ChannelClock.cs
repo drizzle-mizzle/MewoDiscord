@@ -28,7 +28,7 @@ internal sealed partial class ChannelClock(DateTimeOffset now, TimeZoneInfo zone
     internal string Format(DateTimeOffset value) =>
         TimeZoneInfo.ConvertTime(value, zone).ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture);
 
-    internal HistoryPeriod? ImagePeriod(string? from, string? through)
+    internal HistoryPeriod? SearchPeriod(string? from, string? through)
     {
         if (!DateTime.TryParseExact(from, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start) ||
             !DateTime.TryParseExact(through, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end) ||

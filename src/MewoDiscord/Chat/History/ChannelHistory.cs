@@ -101,6 +101,8 @@ internal sealed partial class ChannelHistory(
                 clock: clock, query: query, repeat: repeat)
             {
                 ImagePage = crossChannel == null ? null : ImagePageAsync,
+                SearchPage = crossChannel == null ? null : SearchAsync,
+                AroundPage = crossChannel == null ? null : AroundAsync,
                 Directory = crossChannel,
                 Reports = ChannelReports.Requested(query) ? crossChannel : null,
                 QuotedId = request.Reference?.MessageId.IsSpecified == true ? request.Reference.MessageId.Value : null,
@@ -136,6 +138,25 @@ internal sealed partial class ChannelHistory(
 
             async Task<IReadOnlyList<ChannelMessage>> PageAsync(ulong before, int size) =>
                 [.. (await FetchAsync(before, size)).Select(item => ChannelMessage.Read(item, guild))];
+
+            async Task<MessageMatches> SearchAsync(SearchGuildMessages filters)
+            {
+                var result = await SearchDiscordAsync(guild, filters, token);
+                if (result.IndexNotYetAvailable)
+                {
+                    return new([], 0, true);
+                }
+
+                return new([.. result.Messages.Where(item => item.Channel?.Id == target).Select(item => ChannelMessage.Read(item, guild))],
+                    result.TotalResults, result.DoingDeepHistoricalIndex);
+            }
+
+            async Task<IReadOnlyList<ChannelMessage>> AroundAsync(ulong anchor, int size)
+            {
+                var source = await ChannelAsync();
+                var items = await source.GetMessagesAsync(anchor, Direction.Around, size, HistoryOptions(token)).FlattenAsync();
+                return [.. items.Where(item => item.Channel.Id == target).Select(item => ChannelMessage.Read(item, guild))];
+            }
 
             async Task<IReadOnlyList<ChatMedia>> ImagePageAsync(ulong before, int size) =>
                 [.. (await FetchAsync(before, size)).Select(ReadSearchMedia)];

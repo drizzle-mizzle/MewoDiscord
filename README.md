@@ -133,6 +133,16 @@ approximate after restarts and long gaps. The model can request earlier messages
 pages of 20, read individual messages and select images, GIFs or videos. Up to ten
 images fit on one numbered sheet. A single image can be requested for closer inspection.
 
+For questions like `Какое аниме мы обсуждали летом?`, Mewo can search Discord's
+message index in the current channel, including before the session. It can filter
+by author and local dates, try different words, then read the conversation around
+a match and link to it. Discord may still be indexing older messages. A word
+fragment may miss other forms of the word.
+
+Each turn allows four searches of up to ten matches each and four requests for
+up to eleven messages around a result. They share the channel history budget.
+Mewo keeps no local search index.
+
 Ask `Найди в этом канале картинку с пивом «Мотор»` to look for an image posted
 before the current session. Mewo scans up to 1,000 messages in this channel, newest
 first, and sends up to 12 images in two numbered sheets to the model. The scan

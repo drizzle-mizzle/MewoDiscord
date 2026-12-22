@@ -206,6 +206,16 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
         if (history != null)
         {
+            if (history.CanSearchMessages)
+            {
+                yield return "search_messages";
+            }
+
+            if (history.CanReadAround)
+            {
+                yield return "read_around";
+            }
+
             if (history.CanReadPeriod)
             {
                 yield return "read_period";
@@ -266,7 +276,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
             string? Option(string key) => args.TryGetProperty(key, out var value) ? value.GetString() : null;
 
-            _requiresHistory |= name is "read_history" or "read_messages" or "search_images" or "inspect_images" || name == "get_avatar" && history != null &&
+            _requiresHistory |= name is "read_history" or "read_messages" or "search_messages" or "read_around" or "search_images" or "inspect_images" || name == "get_avatar" && history != null &&
                 ulong.TryParse(Option("user"), out var userId) && history.HasVisibleAuthor(userId);
             var summary = history?.CanReadPeriod == true && ChannelReports.WantsSummary(history.Query);
             var reportBytes = _remaining - 64;
@@ -289,6 +299,9 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
                     ? scope : ChannelReports.Local(history!), ids, true),
                 "read_period" => new("user", await history!.ReadPeriodAsync(_remaining - 64), []),
                 "read_history" => new("user", await history!.ReadPageAsync(), []),
+                "search_messages" => new("user", await history!.SearchMessagesAsync(Option("query"), Option("from"), Option("through"),
+                    Option("author"), args.TryGetProperty("offset", out var offset) ? offset.GetInt32() : 0), []),
+                "read_around" => new("user", await history!.ReadAroundAsync(Option("id")), []),
                 "read_messages" => new("user", await history!.ReadMessagesAsync(Strings("ids")), []),
                 "get_avatar" => await references!.AvatarAsync(Option("user") ?? "self",
                     args.TryGetProperty("attach", out var attach) && attach.GetBoolean(), _budget, Job.Token),

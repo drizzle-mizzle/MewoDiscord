@@ -91,8 +91,7 @@ internal sealed partial class ChannelHistory
         var authorId = resume || _directRefinement ? _previousSearch?.Author : null;
         if (author != null)
         {
-            var id = author == "self" ? RequesterId :
-                ulong.TryParse(author, out var number) ? number : ResolveAuthor?.Invoke(author.TrimStart('@')) ?? 0;
+            var id = SearchAuthor(author);
             if (id == 0 || resume && id != authorId)
             {
                 return new("user", "[image search author unavailable or ambiguous]", []);
@@ -117,7 +116,7 @@ internal sealed partial class ChannelHistory
         }
         else if (from != null || through != null)
         {
-            if (clock?.ImagePeriod(from, through) is not { } selected)
+            if (clock?.SearchPeriod(from, through) is not { } selected)
             {
                 return new("user", "[invalid image search arguments]", []);
             }

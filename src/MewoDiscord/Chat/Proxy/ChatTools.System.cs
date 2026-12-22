@@ -161,6 +161,8 @@ internal sealed partial class ChatTools
                     contextBytes = ChatInputBudget.TextLimit,
                     historyMessagesLeft = history?.Remaining ?? 0,
                     messageLookupsLeft = history?.Lookups ?? 0,
+                    messageSearchesLeft = history?.SearchesLeft ?? 0,
+                    searchWindowsLeft = history?.WindowsLeft ?? 0,
                     imageSearchMessages = ChannelHistory.ImageSearchLimit,
                     imageFilesLeft = history?.ImageSlots ?? 0,
                     sheetsLeft = history?.Sheets ?? 0,

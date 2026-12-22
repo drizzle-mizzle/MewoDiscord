@@ -73,6 +73,12 @@ internal sealed partial class ChatTools
             "[channel unavailable]" or "[channel selection unavailable]" => "channel_unavailable",
             "[tool failed or invalid arguments]" => "tool_failed",
             "[history exhausted]" => "history_exhausted",
+            "[invalid message search arguments]" or "[invalid message search dates]" or
+                "[message search author unavailable or ambiguous]" => "invalid_arguments",
+            "[message search unavailable]" or "[search anchor unavailable]" => "unavailable",
+            "[message index not ready; search incomplete]" => "indexing",
+            _ when name == "search_messages" && first.Contains("; indexing, incomplete]", StringComparison.Ordinal) => "partial_coverage",
+            _ when name == "search_messages" && first.StartsWith("[message search: 0 hits;", StringComparison.Ordinal) => "empty",
             _ when name == "read_history" && first.StartsWith("[channel history: 0 messages,", StringComparison.Ordinal) => "empty",
             "[invalid image search arguments]" => "invalid_arguments",
             _ when name == "attach_images" && first.StartsWith("[invalid image selection", StringComparison.Ordinal) => "invalid_arguments",
@@ -96,7 +102,7 @@ internal sealed partial class ChatTools
             "partial_coverage" or "no_frames" => "partial",
             _ => "error"
         };
-        _memory.Record(_time, name, state, outcome, outcome == "tool_failed");
+        _memory.Record(_time, name, state, outcome, outcome is "tool_failed" or "indexing");
     }
 
     internal ChatTurn Remember(ChatTurn turn, ulong requestId, string question, ChatContext context, bool generated)
