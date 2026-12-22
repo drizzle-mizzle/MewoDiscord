@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using System.Text;
 using System.Text.Json;
 using MewoDiscord.Chat.Proxy;
@@ -52,14 +53,14 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
     {
         if (!CanOpen || !file.Video || budget.Available(true) == 0)
         {
-            return new("user", "[video unavailable]", []);
+            return new("user", "[video unavailable]", []) { Outcome = AuditCode.SourceUnavailable };
         }
 
         var files = await resolver.CollectAsync(media, quoted: true, allowVideo: true, alreadyFresh: true);
         var selected = files.Find(item => item.Id == file.Id);
         if (selected == null || !Register(media.MessageId, selected, true))
         {
-            return new("user", "[video unavailable]", []);
+            return new("user", "[video unavailable]", []) { Outcome = AuditCode.SourceUnavailable };
         }
 
         var index = _new.Count - 1;
@@ -75,19 +76,19 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
     {
         if (!CanIdentify || Current == null || video < 1 || video > Current.Sources.Length || !double.IsFinite(start))
         {
-            return new("user", "[music lookup unavailable]", []);
+            return new("user", "[music lookup unavailable]", []) { Outcome = AuditCode.Unavailable };
         }
 
         var duration = Current.Sources[video - 1].Duration;
         var window = new VideoWindow(start, Math.Min(duration, start + 10));
         if (!window.ValidFor(duration) || window.End - start < 3)
         {
-            return new("user", "[choose at least three seconds of audio]", []);
+            return new("user", "[choose at least three seconds of audio]", []) { Outcome = AuditCode.InvalidArguments };
         }
 
         _musicRequested = true;
         await InspectAsync(video - 1, "", window, [], budget, musicOnly: true);
-        return new("user", _notes[^1], []);
+        return new("user", _notes[^1], []) { Outcome = MusicFound == true ? AuditCode.Match : AuditCode.NoMatch };
     }
 
     internal static bool TryParse(string arguments, VideoContext state, out int index, out VideoWindow? window)

@@ -13,7 +13,9 @@ internal sealed record MemoryEvent(long Id, DateTimeOffset At, string Kind, stri
     ulong[] Channels, bool Pinned = false, Dictionary<ulong, ulong>? Origins = null);
 
 internal sealed record Operation(long Id, DateTimeOffset At, string Tool, string Status, string Code,
-    bool Retryable, int? Messages = null, int? Channels = null, bool? ReadAnyMessages = null);
+    bool Retryable, int? Messages = null, int? Channels = null, bool? ReadAnyMessages = null,
+    ulong? Owner = null, string? Scope = null, bool? PreviewShown = null, bool? Published = null,
+    string? OperationId = null, int? Searches = null, int? Windows = null, bool? Oldest = null, bool? More = null);
 
 internal sealed record MemoryState(long Sequence, MemoryEvent[] Events, Operation[] Operations);
 
@@ -28,19 +30,36 @@ internal sealed partial class SessionMemory
     private long _sequence;
 
     internal IReadOnlyList<MemoryEvent> Events => _events;
-    internal IReadOnlyList<Operation> Operations => _operations;
+    internal IReadOnlyList<Operation> Operations
+    {
+        get
+        {
+            lock (_operations)
+            {
+                return [.. _operations];
+            }
+        }
+    }
+
+    internal Operation[] ForRequester(ulong? requester) =>
+        [.. Operations.Where(item => item.Owner == null || item.Owner == requester).Select(item => item with { Owner = null })];
 
     internal Operation Record(DateTimeOffset time, string tool, string status, string code, bool retryable = false,
-        int? messages = null, int? channels = null, bool? readAnyMessages = null)
+        int? messages = null, int? channels = null, bool? readAnyMessages = null, ulong? owner = null, string? scope = null,
+        bool? previewShown = null, bool? published = null, string? operationId = null, int? searches = null, int? windows = null, bool? oldest = null, bool? more = null)
     {
-        var item = new Operation(++_sequence, time, tool, status, code, retryable, messages, channels, readAnyMessages);
-        _operations.Add(item);
-        if (_operations.Count > OperationLimit)
+        lock (_operations)
         {
-            _operations.RemoveAt(0);
-        }
+            var item = new Operation(Interlocked.Increment(ref _sequence), time, tool, status, code, retryable, messages, channels,
+                readAnyMessages, owner, scope, previewShown, published, operationId, searches, windows, oldest, more);
+            _operations.Add(item);
+            if (_operations.Count > OperationLimit)
+            {
+                _operations.RemoveAt(0);
+            }
 
-        return item;
+            return item;
+        }
     }
 
     internal TurnTrace Observe(TurnTrace trace, string user, string reply, ulong delivered)
@@ -50,7 +69,7 @@ internal sealed partial class SessionMemory
         var prompt = Excerpt(question, pinned ? 1900 : 960);
         var answer = Excerpt(reply, EventBytes - Encoding.UTF8.GetByteCount(prompt) - 48);
         var sources = trace.Sources.Prepend(delivered).Where(id => id > 0).Distinct().Take(MaxSources).ToArray();
-        var item = new MemoryEvent(++_sequence, trace.At, trace.Kind,
+        var item = new MemoryEvent(Interlocked.Increment(ref _sequence), trace.At, trace.Kind,
             $"[request] {prompt}\n[answer] {answer}", sources, trace.Channels, pinned, trace.Origins);
         _events.Add(item);
         if (_events.Count > EventLimit)
@@ -74,7 +93,7 @@ internal sealed partial class SessionMemory
             .OrderByDescending(hit => hit.Score).ThenByDescending(hit => hit.Item.At).ThenByDescending(hit => hit.Item.Id).Select(hit => hit.Item);
     }
 
-    internal MemoryState Snapshot() => new(_sequence, [.. _events], [.. _operations]);
+    internal MemoryState Snapshot() => new(_sequence, [.. _events], [.. Operations.Where(item => item.Status != "pending")]);
 
     internal void Restore(MemoryState? state)
     {
@@ -101,7 +120,7 @@ internal sealed partial class SessionMemory
         _events.RemoveAll(batch.Contains);
         var origins = batch.SelectMany(item => item.Origins ?? []).Where(pair => sources.Contains(pair.Key))
             .DistinctBy(pair => pair.Key).ToDictionary();
-        _events.Insert(index, new(++_sequence, batch[0].At, "episode", summary, sources, batch[0].Channels, pending,
+        _events.Insert(index, new(Interlocked.Increment(ref _sequence), batch[0].At, "episode", summary, sources, batch[0].Channels, pending,
             origins.Count > 0 ? origins : null));
     }
 

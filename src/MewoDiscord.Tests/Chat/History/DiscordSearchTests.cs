@@ -69,6 +69,20 @@ public class DiscordSearchTests
         Assert.Equal(60, result.RetryAfter);
     }
 
+    [Fact]
+    public async Task ПоискПоАвторуБезТекстаОтправляетНаправление()
+    {
+        var transport = new Transport();
+        using var client = new DiscordRestClient(new DiscordRestConfig { RestClientProvider = _ => transport });
+        await client.LoginAsync(TokenType.Bot, "offline", false);
+        var guild = await client.GetGuildAsync(1);
+        await ChannelHistory.SearchDiscordAsync(guild, MewoDiscord.Chat.Records.GuildMemory.ByAuthor(4, [2]), default);
+        var path = Assert.Single(transport.Paths, p => p.Contains("/messages/search"));
+        Assert.Contains("sort_order=asc", path);
+        Assert.Contains("author_id=4", path);
+        Assert.DoesNotContain("content=", path);
+    }
+
     private sealed class Transport : IRestClient
     {
         internal List<string> Paths { get; } = [];

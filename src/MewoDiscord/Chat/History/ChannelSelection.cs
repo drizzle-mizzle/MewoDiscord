@@ -12,10 +12,15 @@ internal sealed partial record ChannelSelection(ChannelScope Scope, ulong[] Ids)
     internal bool Explicit => Scope != ChannelScope.Current;
     internal bool Includes(ulong id) => Scope != ChannelScope.Selected || Ids.Contains(id);
 
-    internal static ChannelSelection Parse(string text, IEnumerable<ReportChannel> channels)
+    internal static ChannelSelection Parse(string text, IEnumerable<ReportChannel> channels, ulong current = 0)
     {
         HashSet<ulong> ids = [];
-        var input = IgnoredRegex().Replace(text, " ");
+        var input = NarrativeRegex().Replace(IgnoredRegex().Replace(text, " "), " ");
+        if (LocalOnly(input))
+        {
+            return Local;
+        }
+
         var candidates = new Lazy<ILookup<string, ReportChannel>>(() =>
             channels.ToLookup(item => item.Name, StringComparer.OrdinalIgnoreCase));
         foreach (Match match in TargetRegex().Matches(input))
@@ -36,6 +41,11 @@ internal sealed partial record ChannelSelection(ChannelScope Scope, ulong[] Ids)
             ids.Add(found is [var channel] ? channel.Id : 0);
         }
 
+        if (ids.Count == 1 && current != 0 && ids.Contains(current))
+        {
+            return Local;
+        }
+
         if (ids.Count > 0)
         {
             return new(ChannelScope.Selected, [.. ids.Order()]);
@@ -52,6 +62,14 @@ internal sealed partial record ChannelSelection(ChannelScope Scope, ulong[] Ids)
 
     [GeneratedRegex(@"(?m)^\s*>[^\r\n]*|<@(?:[!&])?\d+>|https?://\S+|`[^`]*`|«[^»]*»|""[^""]*""", RegexOptions.IgnoreCase)]
     private static partial Regex IgnoredRegex();
+
+    internal static bool LocalOnly(string text) => LocalRegex().IsMatch(text);
+
+    [GeneratedRegex(@"\b(?:только\s+(?:тут|здесь|в (?:этом|текущем) канале)|в (?:этом|текущем) канале только)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex LocalRegex();
+
+    [GeneratedRegex(@"\bв\s+(?:другом|ином|соседнем|прошлом)\s+канале\b|\bв\s+(?:канале\s+)?(?:<#\d+>|#\S+)\s+(?:ты\s+)?(?:сразу\s+)?(?:наш[её]л|искал)\w*", RegexOptions.IgnoreCase)]
+    private static partial Regex NarrativeRegex();
 
     // Упоминание пользователя, ID сообщения и слово из темы поиска не задают область чтения.
     [GeneratedRegex(@"<#(?<target>\d+)>|(?<![\w<])#(?<target>[^\s,;!?<>]+)|" +

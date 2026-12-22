@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using System.Text.RegularExpressions;
 using Discord;
 using Discord.Rest;
@@ -82,7 +83,11 @@ public static partial class ChatGptSessionHandler
             quoted = (IMessage?)message.ReferencedMessage ?? message.Channel.GetCachedMessage(referencedId.Value);
 
             // Превью ссылки может появиться в Discord уже после события сообщения.
-            if (quoted == null || (!repeat && quoted.Attachments.Count == 0 && quoted.Embeds.Count == 0 && quoted.Components.Count == 0))
+            if (entry != null && referencedId.Value <= entry.StartMessageId)
+            {
+                quoted = await FetchFreshAsync(rest, message.Channel.Id, referencedId.Value);
+            }
+            else if (quoted == null || (!repeat && quoted.Attachments.Count == 0 && quoted.Embeds.Count == 0 && quoted.Components.Count == 0))
             {
                 quoted = await FetchFreshAsync(rest, message.Channel.Id, referencedId.Value) ?? quoted;
             }
@@ -204,11 +209,36 @@ public static partial class ChatGptSessionHandler
             using var typing = message.Channel.EnterTypingState();
             history ??= guild == null ? null : await ChannelHistory.CreateAsync(message, guild, rest, entry, retry, job.Token);
 
+            var selection = history?.Directory?.Selection ?? (guild == null ? ChannelSelection.Local :
+                ChannelSelection.Parse(retry?.Original.Question ?? message.Content, guild.TextChannels.Select(c => new ReportChannel(c.Id, c.Name)), message.Channel.Id));
+            job.Audit = AuditTrail.Current?.Begin(message.Id, entry.GuildId, entry.ChannelId, message.Author.Id,
+                selection.Scope, history?.PreviousSearch != null);
+            history?.Audit = job.Audit;
+
+            var route = history?.Reports?.Route;
+            if (selection.Explicit)
+            {
+                job.Audit?.Record(AuditStage.AccessChecked, route switch
+                {
+                    AccessRoute.Direct => AuditCode.Direct,
+                    AccessRoute.Preview => AuditCode.PreviewRequired,
+                    AccessRoute.Unavailable => AuditCode.AccessDenied,
+                    _ => AuditCode.VerifyFailed
+                });
+            }
+
             if (guild != null && history?.Reports is { PreviewOnly: false, Explicit: true } sources &&
-                sources.Route is AccessRoute.Preview or AccessRoute.Unavailable)
+                route is AccessRoute.Preview or AccessRoute.Unavailable)
             {
                 await PublicationButton.OfferAsync(message, rest, entry, retry, history, sources);
                 return;
+            }
+
+            if (quoted != null && guild != null && (quoted.Channel.Id != message.Channel.Id ||
+                history == null && quoted.Id <= entry.StartMessageId ||
+                history != null && !selection.Explicit && !history.RegisterQuote(ChannelMessage.Read(quoted, guild))))
+            {
+                quoted = null;
             }
 
             var followUp = !bareMention && quoted == null && message.Attachments.Count == 0;
@@ -219,12 +249,14 @@ public static partial class ChatGptSessionHandler
             }
 
             if (history == null && (retry?.Repeat == true || ChannelReports.IsDirectSummary(message.Content) ||
-                guild != null && ChannelSelection.Parse(message.Content, guild.TextChannels.Select(c => new ReportChannel(c.Id, c.Name))).Explicit))
+                selection.Explicit))
             {
                 var reason = AppConfig.ChatGptSettings.ChannelHistoryLimit == 0
                     ? BotMessages.ReportDisabled() : BotMessages.ReportHistoryUnavailable();
-                entry.Runtime.Memory.Record(message.Timestamp, (retry?.Original.Question ?? message.Content).Contains("<#") ? "summarize_channels" : "summarize_period", "error",
-                    AppConfig.ChatGptSettings.ChannelHistoryLimit == 0 ? "history_disabled" : "history_unavailable");
+                job.Audit?.Finish(AuditStage.Blocked, AuditCode.Unavailable);
+                entry.Runtime.Memory.Record(message.Timestamp, selection.Explicit ? "summarize_channels" : "summarize_period", "error",
+                    AppConfig.ChatGptSettings.ChannelHistoryLimit == 0 ? "history_disabled" : "history_unavailable",
+                    owner: selection.Explicit ? message.Author.Id : null, operationId: job.Audit?.Id);
                 await ReportNoticeAsync(message.Channel, message.Id, entry, $"[{DiscordMentions.DisplayNameOf(message.Author)}] {text}", reason);
                 return;
             }
@@ -264,12 +296,15 @@ public static partial class ChatGptSessionHandler
                 return;
             }
 
-            BotLogger.LogAi(BotLogger.ChatGptThreadKey, "Сообщение в сессии {Id} от {User}", entry.Id, message.Author.Username);
+            if (!selection.Explicit)
+            {
+                BotLogger.LogAi(BotLogger.ChatGptThreadKey, "Сообщение в сессии {Id} от {User}", entry.Id, message.Author.Username);
+            }
 
             var request = BuildRequest(message, guild, quoted, replyToAssistant, current.Posts, text, files);
             if (history != null)
             {
-                var ids = $"[message {message.Id}] [{history.Clock!.Timestamp}]" + (quoted == null ? "" : $" [quotes message {quoted.Id}]");
+                var ids = $"[message {message.Id}] [{history.Clock!.Timestamp}]" + (quoted == null ? "" : $" [quotes message {quoted.Id} at {history.Clock.Format(quoted.Timestamp)} in channel {quoted.Channel.Id}, user {quoted.Author.Id}, link: {history.LinkPrefix}{quoted.Channel.Id}/{quoted.Id}]");
                 request = request with { Text = ids + "\n" + request.Text };
             }
 
@@ -282,7 +317,11 @@ public static partial class ChatGptSessionHandler
             }, job);
             if (AppConfig.ChatGptSettings.AutoContinue && history != null && sent?.Content is { Length: > 0 } answer)
             {
-                if (entry.Runtime.History is [.., { Trace.Channels.Length: 0 }])
+                if (history.Members?.Used == true)
+                {
+                    entry.Conversation = new(sent.Id, message.Author.Id, sent.Timestamp, "[member operation]");
+                }
+                else if (entry.Runtime.History is [.., { Trace.Channels.Length: 0 }])
                 {
                     entry.Conversation = new(sent.Id, message.Author.Id, sent.Timestamp, answer);
                 }
@@ -292,11 +331,30 @@ public static partial class ChatGptSessionHandler
                 }
             }
 
-            entry.LastSearch = sent != null && history?.LastSearch is { } search
-                ? search with { Dependencies = entry.Runtime.History.LastOrDefault()?.Trace?.Channels } : null;
+            if (sent != null && history != null)
+            {
+                if (history.LastSearch is { } search)
+                {
+                    entry.LastSearch = search with
+                    {
+                        Dependencies = [.. (history.Directory?.Exposed ?? [])
+                        .Concat(entry.Runtime.History.LastOrDefault()?.Trace?.Channels ?? []).Distinct()]
+                    };
+                }
+                else if (history.SearchProgress != null)
+                {
+                    entry.LastSearch = null;
+                }
+            }
         }
         finally
         {
+            if (job.Audit is { Pending: false } operation)
+            {
+                operation.Finish(operation.Sent > 0 ? AuditStage.PartialDelivery : AuditStage.Failed,
+                    operation.Sent > 0 ? AuditCode.PartialDelivery : AuditCode.Failed);
+            }
+
             entry.Lock.Release();
         }
     }
@@ -398,12 +456,23 @@ public static partial class ChatGptSessionHandler
 
         if (reports is { Explicit: true, Ready: false })
         {
-            tools.RecordNotice("members_unavailable", true);
-            return await NoticeAsync(BotMessages.ChatGptMembersUnavailable());
+            var issue = reports.Permissions?.Failure ?? MemberStatus.Incomplete;
+            var code = Enum.Parse<AuditCode>(issue.ToString());
+            tools.RecordNotice(AuditEvent.Name(code), issue != MemberStatus.IntentDisabled);
+            BotLogger.Warning("Чат: проверка аудитории {OperationId} остановлена ({Reason})", job.Audit?.Id ?? "-", issue);
+            job.Audit?.Finish(AuditStage.Blocked, code);
+            return await NoticeAsync(issue switch
+            {
+                MemberStatus.IntentDisabled => BotMessages.ChatGptMembersDisabled(),
+                MemberStatus.ProbeFailed => BotMessages.ChatGptMembersProbeFailed(),
+                MemberStatus.Incomplete or MemberStatus.Disconnected => BotMessages.ChatGptMembersUnavailable(),
+                _ => BotMessages.ChatGptAccessUnavailable()
+            });
         }
 
         if (reports?.SummaryBlocked == true)
         {
+            job.Audit?.Finish(AuditStage.Blocked, AuditCode.AccessDenied);
             tools.RecordNotice("access_denied");
             return await NoticeAsync(BotMessages.ChatGptChannelRestricted());
         }
@@ -411,11 +480,13 @@ public static partial class ChatGptSessionHandler
         if (reports is { Explicit: true, PreviewOnly: false, Permissions: { } access } &&
             (reports.Route != AccessRoute.Direct || !access.CanPost(false) || !await VerifySelectionAsync(request.History!, reports)))
         {
+            job.Audit?.Finish(AuditStage.Blocked, AuditCode.AccessChanged);
             return await NoticeAsync(BotMessages.ChatGptChangedAccess());
         }
 
         if (request.History is { CanReadPeriod: false } history && ChannelReports.IsDirectSummary(history.Query))
         {
+            job.Audit?.Finish(AuditStage.Blocked, AuditCode.InvalidArguments);
             tools.RecordNotice("period_required");
             return await NoticeAsync(BotMessages.ReportPeriodNeeded());
         }
@@ -432,6 +503,7 @@ public static partial class ChatGptSessionHandler
         await progress.StopAsync();
         if (job.Token.IsCancellationRequested)
         {
+            job.Audit?.Finish(job.Cancelled ? AuditStage.Cancelled : AuditStage.Failed, job.Cancelled ? AuditCode.Cancelled : AuditCode.Timeout);
             if (!job.Started && job.Cancelled)
             {
                 if (await progress.ReplaceAsync(BotMessages.ReportCancelled(), AllowedMentions.None) == null)
@@ -451,15 +523,30 @@ public static partial class ChatGptSessionHandler
             !await verify([.. source.Directory.Exposed], true))
         {
             tools.RecordNotice("access_changed");
+            job.Audit?.Finish(AuditStage.Blocked, AuditCode.AccessChanged);
             return await NoticeAsync(BotMessages.ChatGptChangedAccess());
         }
 
         if (job.Channels == 0 && (job.Started || job.AccessDenied))
         {
+            job.Audit?.Finish(AuditStage.Failed, job.AccessDenied ? AuditCode.AccessDenied :
+                job.Read == 0 ? AuditCode.ReadFailed : AuditCode.DigestFailed);
             return await NoticeAsync(job.AccessDenied ? BotMessages.ChatGptChannelRestricted()
                 : job.ProcessingFailed ? BotMessages.ReportProcessingFailed()
                 : job.Read == 0 ? BotMessages.ReportReadFailed()
                 : job.DigestFailure is { } failure ? FailureText(failure, "промежуточная сводка") : BotMessages.ReportDigestFailed());
+        }
+
+        if (request.History?.Members is { Draft: not null } writer)
+        {
+            var receipt = await writer.FinishAsync(job.Token);
+            if (receipt == null)
+            {
+                job.Audit?.Finish(AuditStage.Completed);
+                return null;
+            }
+
+            reply = new ChatGptClient.ChatReply(receipt, []);
         }
 
         if (tools.EmptyReport)
@@ -467,19 +554,29 @@ public static partial class ChatGptSessionHandler
             reply = new ChatGptClient.ChatReply(BotMessages.ReportEmpty(), []);
         }
 
-        reply = tools.ResolveImageLinks(reply);
+        if (request.History?.Members?.Draft == null)
+        {
+            reply = tools.ResolveImageLinks(reply);
+        }
+
         turn = tools.Remember(tools.IncludeResults(turn), referenceMessageId, request.Text, request.Context,
             reply.Images.Any(image => image.ReferenceId == null)) with
         { VideoUpdate = reports?.Explicit == true ? null : request.Videos?.Current };
+
+        if (request.History?.Members is { Used: true })
+        {
+            turn = turn with { Transient = true };
+        }
 
         if (job.Started)
         {
             reply = reply with { Text = ReportLayout.Sections(reply.Text, job.Total.Months) };
         }
 
-        var visible = VisibleText(reply.Text);
+        var visible = request.History?.Members?.Draft == null ? VisibleText(reply.Text) : reply.Text;
         if (visible.Length == 0 && reply.Images.Count == 0)
         {
+            job.Audit?.Finish(AuditStage.Failed, AuditCode.ModelUnavailable);
             tools.RecordResponseFailure(reply);
             var error = FailureText(reply, job.Started ? "итоговая сводка" : "ответ");
 
@@ -497,7 +594,8 @@ public static partial class ChatGptSessionHandler
         visible += footer;
         reply = reply with { Text = reply.Text + footer };
 
-        var (replyText, mentioned) = DiscordMentions.Restore(visible, request.Mentionable);
+        var (replyText, mentioned) = request.History?.Members?.Draft != null ?
+            (visible, Array.Empty<ulong>()) : DiscordMentions.Restore(visible, request.Mentionable);
 
         var allowedMentions = new AllowedMentions
         {
@@ -585,9 +683,41 @@ public static partial class ChatGptSessionHandler
             }
         }
 
-        var delivered = await DeliverAsync(entry, turn, reply with { Images = images }, chunks, SendAsync, sent => sent.Id);
+        job.Audit?.Record(AuditStage.PublicationStarted, count: chunks.Count + (images.Count == 0 ? 0 : 1), images: images.Count);
+        var delivered = await DeliverAsync(entry, turn, reply with { Images = images }, chunks, async index =>
+        {
+            IUserMessage part;
+            try
+            {
+                part = await SendAsync(index);
+            }
+            catch
+            {
+                if (index > 0)
+                {
+                    job.Audit?.Finish(AuditStage.PartialDelivery, AuditCode.PartialDelivery);
+                }
+                else if (!job.CanDeliver || !tools.CanDeliver)
+                {
+                    job.Audit?.Finish(AuditStage.Blocked, AuditCode.AccessChanged);
+                }
+                else
+                {
+                    job.Audit?.Finish(AuditStage.DeliveryUnknown, AuditCode.DeliveryUnknown);
+                }
+
+                throw;
+            }
+
+            job.Audit?.Record(AuditStage.PartDelivered, delivered: part.Id, images: index == chunks.Count ? images.Count : 0);
+            return part;
+        }, sent => sent.Id);
+        job.Audit?.Finish(AuditStage.Completed);
         if (delivered != null && request.History is { Clock: { } clock, CheckLocalAccess: { } local })
         {
+            var dependencies = tools.SourceChannels;
+            request.History.Members?.Remember(delivered.Id, dependencies);
+            request.History.RememberSearch(dependencies);
             MemoryCompactor.Schedule(entry, clock, local, request.History.Directory?.Permissions);
         }
 

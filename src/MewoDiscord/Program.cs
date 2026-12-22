@@ -28,28 +28,54 @@ internal class Program
 
     private static readonly Type[] _aiCommandModules = [typeof(SetCommands), typeof(ToggleCommands)];
 
-    private static readonly Type[] _chatGptCommandModules = [typeof(ChatGptAuthCommands), typeof(ChatGptSessionCommands)];
+    private static readonly Type[] _chatGptCommandModules = [typeof(Chat.Records.DossierCommands), typeof(ChatGptAuthCommands), typeof(ChatGptSessionCommands)];
 
     internal static bool GuildMembersEnabled { get; private set; }
 
     internal static bool CanRequestMembers(ApplicationFlags flags) =>
         (flags & (ApplicationFlags.GatewayGuildMembers | ApplicationFlags.GatewayGuildMembersLimited)) != 0;
 
+    internal static bool MemberProbeFailed { get; private set; }
+
+    internal static async Task<bool?> ProbeMembersAsync(Func<Task<bool>> probe, Func<Task> delay)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                return await probe();
+            }
+            catch (Exception ex)
+            {
+                BotLogger.Warning("Проверка участников Discord, попытка {Attempt} ({ErrorType})", attempt + 1, ex.GetType().Name);
+                if (attempt < 2)
+                {
+                    await delay();
+                }
+            }
+        }
+
+        return null;
+    }
+
     private static async Task<bool> MembersAvailableAsync()
     {
-        try
+        var result = await ProbeMembersAsync(async () =>
         {
             // Gateway закрывает соединение при запросе неразрешённого интента.
             using var rest = new DiscordRestClient();
             await rest.LoginAsync(TokenType.Bot, AppConfig.BotToken);
             var app = await rest.GetApplicationInfoAsync(new RequestOptions { Timeout = 8000, RetryMode = RetryMode.AlwaysFail });
             return CanRequestMembers(app.Flags);
-        }
-        catch (Exception ex)
+        }, () => Task.Delay(1500));
+        MemberProbeFailed = result == null;
+        BotLogger.Information("Discord: {MembersStatus}", result switch
         {
-            BotLogger.Warning("Не удалось проверить доступ к участникам Discord ({ErrorType})", ex.GetType().Name);
-            return false;
-        }
+            true => "members_enabled",
+            false => "members_disabled",
+            null => "members_probe_failed"
+        });
+        return result == true;
     }
 
     private static async Task Main(string[] args)
@@ -73,8 +99,10 @@ internal class Program
             return;
         }
 
+        await using var audit = new Chat.Audit.AuditTrail(Path.Combine("logs", "audit"));
+        Chat.Audit.AuditTrail.Current = audit;
         GuildMembersEnabled = AppConfig.UseChatGpt && await MembersAvailableAsync();
-        if (AppConfig.UseChatGpt && !GuildMembersEnabled)
+        if (AppConfig.UseChatGpt && !GuildMembersEnabled && !MemberProbeFailed)
         {
             BotLogger.Warning("Сводки по нескольким каналам отключены. Проверьте Server Members Intent");
         }
@@ -96,6 +124,7 @@ internal class Program
 
         if (AppConfig.UseChatGpt)
         {
+            Chat.Records.GuildMemory.Start(_client);
             ChatGptSessionStore.Load();
             CustomAiActionStore.Load();
             MediaSessionStore.Load();

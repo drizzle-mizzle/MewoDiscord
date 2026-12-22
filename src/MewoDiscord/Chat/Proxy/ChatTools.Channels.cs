@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using System.Text.Json;
 using MewoDiscord.Chat.History;
 using MewoDiscord.Media.Analysis;
@@ -12,7 +13,18 @@ internal sealed partial class ChatTools
 
     private ChatTurn CheckAccess(JsonElement args)
     {
-        static ChatTurn Result(string decision) => new("user", JsonSerializer.Serialize(new { decision }), []);
+        static ChatTurn Result(AuditCode code)
+        {
+            var decision = code switch
+            {
+                AuditCode.Direct => "direct",
+                AuditCode.PreviewRequired => "preview",
+                AuditCode.VerifyFailed => "verify_failed",
+                _ => "unavailable"
+            };
+            return new("user", JsonSerializer.Serialize(new { decision }), []) { Outcome = code };
+        }
+
         string? Value(string key) => args.TryGetProperty(key, out var value) ? value.GetString() : null;
         if (history == null || history.CheckLocalAccess?.Invoke() == false ||
             Value("operation") is not ("search" or "read" or "summary" or "list") ||
@@ -20,12 +32,12 @@ internal sealed partial class ChatTools
             Value("scope") is { } scope && scope != ScopeName ||
             args.EnumerateObject().Any(p => p.Name is not ("operation" or "actor" or "audience" or "scope" or "sources")))
         {
-            return Result("unavailable");
+            return Result(AuditCode.ScopeViolation);
         }
 
         if (history.Reports is { Ready: false })
         {
-            return Result("verify_failed");
+            return Result(AuditCode.VerifyFailed);
         }
 
         var route = history.Reports?.Route ?? AccessRoute.Direct;
@@ -33,9 +45,9 @@ internal sealed partial class ChatTools
         {
             return Result(route switch
             {
-                AccessRoute.VerifyFailed => "verify_failed",
-                AccessRoute.Preview => "preview",
-                _ => "unavailable"
+                AccessRoute.VerifyFailed => AuditCode.VerifyFailed,
+                AccessRoute.Preview => AuditCode.PreviewRequired,
+                _ => AuditCode.Unavailable
             });
         }
 
@@ -46,16 +58,16 @@ internal sealed partial class ChatTools
                 sources.EnumerateArray().Any(id => !ChannelReports.TryParseChannelId(id.GetString() ?? "", out var key) ||
                     !allowed.Contains(key)))
             {
-                return Result("unavailable");
+                return Result(AuditCode.ScopeViolation);
             }
         }
 
-        return Result(PrivateReview ? "preview" : "direct");
+        return Result(PrivateReview ? AuditCode.PreviewRequired : AuditCode.Direct);
     }
 
     private async Task<ChatTurn> AttachSearchImageAsync(string? key)
     {
-        var unavailable = new ChatTurn("user", "[search image unavailable]", []);
+        var unavailable = new ChatTurn("user", "[search image unavailable]", []) { Outcome = AuditCode.SourceUnavailable };
         if (history == null || key == null || !ulong.TryParse(key.Split(':')[0], out var id) ||
             !history.IsHit(id) || await history.FileAsync(key) is not { } item || !item.File.Available ||
             !ChannelMessage.IsImage(item.File) || !CanSend || _selected.ContainsKey(key))
@@ -91,6 +103,7 @@ internal sealed partial class ChatTools
             return unavailable;
         }
 
+        Job.Audit?.Record(AuditStage.Attachment, bytes: bytes.Length, source: origin);
         _selected.Add(key, new(bytes, mime, null) { ReferenceId = $"image-{id}-{item.Index}" });
         return new("user", $"[image {key} selected for delivery]", []);
     }

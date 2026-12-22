@@ -7,6 +7,7 @@ namespace MewoDiscord.Chat.History;
 internal sealed class ReportJob(int? messageLimit = null) : IDisposable
 {
     internal const int MaxParts = 100;
+    internal Audit.OperationContext? Audit { get; set; }
     internal const int TimeoutMinutes = 10;
     private static readonly SemaphoreSlim _models = new(2, 2);
     private readonly CancellationTokenSource _stop = new();
@@ -91,6 +92,7 @@ internal sealed class ReportJob(int? messageLimit = null) : IDisposable
                 throw new UnauthorizedAccessException();
             }
 
+            Audit?.Record(Chat.Audit.AuditStage.ModelRequest);
             var text = await summarize(input, token);
             token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(text))

@@ -1,6 +1,6 @@
 ---
 name: mewo-host
-description: Проверить по SSH состояние VPS MewoDiscord, версию бота, Docker, Discord Gateway, прокси, память и диск или найти ошибки в логах по ID сообщения. Только чтение.
+description: Проверить по SSH состояние VPS MewoDiscord, версию бота, Docker, Discord Gateway, участников, прокси, память и диск или найти события по ID сообщения и операции. Только чтение.
 ---
 
 # Диагностика MewoDiscord
@@ -13,6 +13,7 @@ description: Проверить по SSH состояние VPS MewoDiscord, в�
 ```powershell
 ./.agents/skills/mewo-host/scripts/host.ps1 -Status
 ./.agents/skills/mewo-host/scripts/host.ps1 -MessageId 1584594392402890873
+./.agents/skills/mewo-host/scripts/host.ps1 -OperationId 0123456789abcdef
 ./.agents/skills/mewo-host/scripts/host.ps1 -At '2026-12-21T20:40:00+03:00'
 ```
 
@@ -23,6 +24,16 @@ description: Проверить по SSH состояние VPS MewoDiscord, в�
 - GatewaySignals считает признаки подключения в последних 500 строках с запуска.
   Ноль у давно работающего контейнера сам по себе не доказывает обрыв.
   Proxy показывает состояние контейнера, доступность ответов ChatGPT проверяй отдельно.
+- MembersSignal показывает последний сигнал проверки участников среди последних
+  5000 строк с запуска. disabled означает отказ по флагам приложения, probe_failed —
+  сбой проверки, incomplete — неполный кэш, recovered — успешную сверку.
+  enabled подтверждает флаг при старте. unknown означает отсутствие сигнала.
+- Для аудита используй 16 шестнадцатеричных цифр из ветки «Доступ к каналам»
+  или ID исходного сообщения через -MessageId. Клиент возвращает до 200 последних
+  событий с этапами, кодами, длительностью и счётчиками. Для search_page сверяй
+  oldest, continued и фильтры authorFilter и dateFilter на access_rechecked.
+  В search_completed поле more показывает наличие продолжения. Проверяй part_delivered
+  и итог операции отдельно от review_approved. Данные хранятся до 14 дней и 32 МиБ.
 - Подставь реальный ID сообщения или время со смещением через -At, если есть только скриншот.
   Клиент вычисляет UTC из Discord snowflake или указанного времени
   и ищет в постоянном томе за 10 секунд до сообщения и 12 минут после, включая

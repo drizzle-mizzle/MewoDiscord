@@ -25,9 +25,8 @@ internal sealed partial class ChatTools
     private static readonly string[] _commands =
     [
         "Direct request with attached or quoted file: convert, trim, crop, resize, extract frame or audio",
-        "Direct request with YouTube URL: download, clip or convert",
         "Discord commands: /help, /chatgpt new, /chatgpt sessions",
-        "Admin interactions only: /purge, /say, /reinstall, /chatgpt-auth",
+        "Admin interactions only: /purge, /say, /reinstall, /chatgpt-auth, /dossier",
         "Automatic previews: X, Telegram, YouTube. X translation via reaction"
     ];
 
@@ -76,16 +75,20 @@ internal sealed partial class ChatTools
         return true;
     }
 
+    private Operation[] VisibleOperations() =>
+        _memory.ForRequester(history?.CheckLocalAccess?.Invoke() == false ? null : history?.RequesterId);
+
     private string MemoryHint()
     {
-        var last = _memory.Operations.Count > 0 ? _memory.Operations[^1] : null;
+        var operations = VisibleOperations();
+        var last = operations.LastOrDefault();
         var operation = last == null ? "" : $"; last #{last.Id} {last.Tool}: {last.Status}/{last.Code} at {last.At:O}";
         if (_memory.Events.Count > 0 && (last == null || last.At < _memory.Events[^1].At))
         {
             operation += "; no tracked actions in the latest exchange";
         }
 
-        var hint = $"[session memory: {_memory.Events.Count} indexed events, {_memory.Operations.Count} recent operations{operation}]";
+        var hint = $"[session memory: {_memory.Events.Count} indexed events, {operations.Length} recent operations{operation}]";
         if (history == null || _memory.Events.Count == 0 || history.CheckLocalAccess?.Invoke() == false)
         {
             return hint;
@@ -130,7 +133,7 @@ internal sealed partial class ChatTools
                     channel = history?.ChannelId.ToString(),
                     requester = history?.RequesterId.ToString(),
                     sessionEvents = _memory.Events.Count,
-                    recentOperations = _memory.Operations.Count,
+                    recentOperations = VisibleOperations().Length,
                     activeVideo = videos?.Current == null ? (int?)null : Active,
                     period = history?.PeriodHint
                 });
@@ -188,9 +191,9 @@ internal sealed partial class ChatTools
                     ? Result(new { channel = info.Id.ToString(), name = info.Name, canRead = true, canShare = true })
                     : Error("channel_unavailable");
             case "get_recent_operations":
-                return Result(new { operations = _memory.Operations.Reverse() });
+                return Result(new { operations = VisibleOperations().Reverse() });
             case "get_operation_status":
-                var operation = _memory.Operations.LastOrDefault(item => id == null || item.Id == id);
+                var operation = VisibleOperations().LastOrDefault(item => id == null || item.Id == id);
                 return operation == null ? Error("operation_not_found") : Result(operation);
         }
 
@@ -250,7 +253,7 @@ internal sealed partial class ChatTools
         {
             var origin = entry.Origins?.GetValueOrDefault(source) ?? 0;
             if ((origin == 0 || entry.Channels.Contains(origin)) &&
-                await history.ReopenAsync(source, origin) is { } refreshed)
+                await history.ReopenAsync(source, origin, verifiedSource: true) is { } refreshed)
             {
                 return new("user", refreshed, []);
             }

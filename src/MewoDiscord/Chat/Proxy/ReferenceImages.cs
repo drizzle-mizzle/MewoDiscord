@@ -61,7 +61,7 @@ internal sealed class ReferenceImages(Func<string, string?> avatar,
     {
         if (ids.Length is < 1 or > 4 || ids.Any(id => string.IsNullOrEmpty(id) || !_loaded.ContainsKey(id)))
         {
-            return new("user", $"[invalid image selection; available: {string.Join(", ", _loaded.Keys)}]", []);
+            return new("user", $"[invalid image selection; available: {string.Join(", ", _loaded.Keys)}]", []) { Outcome = Audit.AuditCode.InvalidArguments };
         }
 
         foreach (var id in ids)

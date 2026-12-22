@@ -36,6 +36,7 @@ public static class ChatGptSessionStore
         public ulong LastMessageId { get; internal set; }
 
         internal volatile ConversationWindow? Conversation;
+        internal Records.MemberFocus? Focus { get; set; }
         internal MessageSearch? LastSearch { get; set; }
 
         internal ChannelActivityLog Activity { get; } = new();

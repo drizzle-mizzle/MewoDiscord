@@ -5,6 +5,34 @@ namespace MewoDiscord.DiscordUi;
 
 public static class BotMessages
 {
+    public static string DossierTitle() => Format(nameof(DossierTitle));
+    public static string DossierList() => Format(nameof(DossierList));
+    public static string DossierBack() => Format(nameof(DossierBack));
+    public static string DossierNext() => Format(nameof(DossierNext));
+    public static string DossierAll() => Format(nameof(DossierAll));
+    public static string DossierNotes() => Format(nameof(DossierNotes));
+    public static string DossierMembership() => Format(nameof(DossierMembership));
+    public static string DossierModeration() => Format(nameof(DossierModeration));
+    public static string DossierEmpty() => Format(nameof(DossierEmpty));
+    public static string DossierUnavailable() => Format(nameof(DossierUnavailable));
+    public static string DossierFirst() => Format(nameof(DossierFirst));
+    public static string DossierPartial() => Format(nameof(DossierPartial));
+    public static string DossierReasonMissing() => Format(nameof(DossierReasonMissing));
+    public static string DossierReasonUnknown() => Format(nameof(DossierReasonUnknown));
+    public static string DossierActions() => Format(nameof(DossierActions));
+    public static string DossierForget() => Format(nameof(DossierForget));
+    public static string DossierRemove() => Format(nameof(DossierRemove));
+    public static string DossierConfirm() => Format(nameof(DossierConfirm));
+    public static string DossierRemoved() => Format(nameof(DossierRemoved));
+    public static string NoteCheck() => Format(nameof(NoteCheck));
+    public static string NoteWarning() => Format(nameof(NoteWarning));
+    public static string NoteSave() => Format(nameof(NoteSave));
+    public static string NoteCancel() => Format(nameof(NoteCancel));
+    public static string NoteCancelled() => Format(nameof(NoteCancelled));
+    public static string NoteSaved() => Format(nameof(NoteSaved));
+    public static string NoteFailed() => Format(nameof(NoteFailed));
+    public static string NotePending() => Format(nameof(NotePending));
+
     public static string VoiceSessionDuration(string timer) =>
         Format(nameof(VoiceSessionDuration), ("{timer}", timer));
 
@@ -96,6 +124,17 @@ public static class BotMessages
 
     public static string HelpTextChatGpt() =>
         Format(nameof(HelpTextChatGpt));
+
+    public static string HelpTranslation() => Format(nameof(HelpTranslation));
+    public static string HelpHistory() => Format(nameof(HelpHistory));
+    public static string HelpMedia() => Format(nameof(HelpMedia));
+    public static string HelpVideo() => Format(nameof(HelpVideo));
+    public static string HelpImages() => Format(nameof(HelpImages));
+    public static string HelpRecords() => Format(nameof(HelpRecords));
+    public static string HelpNote() => Format(nameof(HelpNote));
+    public static string HelpAdmin() => Format(nameof(HelpAdmin));
+    public static string HelpAdminChat() => Format(nameof(HelpAdminChat));
+    public static string HelpAdminRecords() => Format(nameof(HelpAdminRecords));
 
     public static string PurgeDone(int count) =>
         Format(nameof(PurgeDone), ("{count}", count.ToString()));
@@ -233,6 +272,14 @@ public static class BotMessages
         Format(nameof(ChatGptChannelList), ("{channels}", channels));
 
     public static string ChatGptMembersUnavailable() => Format(nameof(ChatGptMembersUnavailable));
+
+    public static string ChatGptMembersDisabled() => Format(nameof(ChatGptMembersDisabled));
+
+    public static string ChatGptMembersProbeFailed() => Format(nameof(ChatGptMembersProbeFailed));
+
+    public static string ChatGptAccessUnavailable() => Format(nameof(ChatGptAccessUnavailable));
+
+    public static string ReviewAuditFailed() => Format(nameof(ReviewAuditFailed));
 
     public static string ChatGptChannelRestricted() => Format(nameof(ChatGptChannelRestricted));
 

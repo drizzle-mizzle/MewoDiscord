@@ -122,6 +122,9 @@ public static class AppConfig
         _watcher = HotReload.Watch(Path.GetDirectoryName(ConfigPath) ?? ".", Path.GetFileName(ConfigPath), Reload);
     }
 
+    internal static string MemberNoteWriterRole(ulong guild) =>
+        Get("CHATGPT_SETTINGS", $"MemberNoteWriterRoleId_{guild}", Get("CHATGPT_SETTINGS", "MemberNoteWriterRoleId"));
+
     public static string Get(string section, string key, string defaultValue = "") =>
         _sections.TryGetValue(section, out var dict) && dict.TryGetValue(key, out var value) ? value : defaultValue;
 

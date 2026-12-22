@@ -3,6 +3,8 @@ using System.Text.RegularExpressions;
 using Discord;
 using Discord.Rest;
 using Discord.WebSocket;
+using MewoDiscord.Chat.Audit;
+using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
 
 namespace MewoDiscord.Chat.History;
@@ -153,21 +155,25 @@ internal sealed partial class ChannelReports(
         return ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out id) && id != 0;
     }
 
-    internal async Task<string> ReadAsync(string channelId, int byteLimit)
+    internal async Task<string> ReadAsync(string channelId, int byteLimit) =>
+        (await ReadTurnAsync(channelId, byteLimit, null)).Text;
+
+    internal async Task<ChatGptClient.ChatTurn> ReadTurnAsync(string channelId, int byteLimit, OperationContext? audit)
     {
         if (!CanRead || !Ready || !CanDeliver || selection?.Scope == ChannelScope.Current || !TryParseChannelId(channelId, out var id) ||
             !Snapshot.Any(channel => channel.Id == id) || !allowed(id))
         {
-            return "[channel unavailable]";
+            return new("user", "[channel unavailable]", []) { Outcome = AuditCode.ChannelUnavailable };
         }
 
         _directReads++;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var source = open(id, timeout.Token);
+        source.Audit = audit;
         var text = source.CanReadPeriod ? await source.ReadPeriodAsync(byteLimit - 64) : await source.ReadPageAsync();
         if (!allowed(id))
         {
-            return "[channel unavailable]";
+            return new("user", "[channel unavailable]", []) { Outcome = AuditCode.ChannelUnavailable };
         }
 
         _exposed.Add(id);
@@ -176,7 +182,7 @@ internal sealed partial class ChannelReports(
             Incomplete++;
         }
 
-        return $"[channel {id}]\n{text}";
+        return new("user", $"[channel {id}]\n{text}", []) { Outcome = source.Outcome };
     }
 
     internal static ChannelReports Local(ChannelHistory history) =>
@@ -221,6 +227,7 @@ internal sealed partial class ChannelReports(
 
         Ran = true;
         run.CheckAccess = () => selected.Take(count).Select(channel => channel.Id).All(SnapshotAccess());
+        run.Audit?.Record(AuditStage.SummaryStarted, count: count);
         run.Start();
         var bytes = available / count - 256;
         var output = new ReportResult?[count];
@@ -277,6 +284,7 @@ internal sealed partial class ChannelReports(
             }
 
             var history = open(id, job.Token);
+            job.Audit?.Record(AuditStage.AccessRechecked, source: id);
             var result = await history.ReportAsync(job, bytes, statistics, summarize, () => allowed(id) && (!Reviewing || CanDeliver), direct);
             if (!allowed(id))
             {
@@ -284,6 +292,7 @@ internal sealed partial class ChannelReports(
                 return null;
             }
 
+            job.Audit?.Record(AuditStage.HistoryRead, count: result.Count, source: id);
             return result;
         }
         catch (OperationCanceledException) when (job.Token.IsCancellationRequested)
@@ -292,6 +301,7 @@ internal sealed partial class ChannelReports(
         }
         catch (Exception ex)
         {
+            job.Audit?.Record(AuditStage.HistoryRead, AuditCode.ReadFailed, source: id);
             if (ex is UnauthorizedAccessException or Discord.Net.HttpException { HttpCode: System.Net.HttpStatusCode.Forbidden })
             {
                 job.AccessDenied = true;

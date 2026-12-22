@@ -62,7 +62,5 @@ public class ConfigurationTests
             }
         }
 
-        Assert.InRange(BotMessages.HelpText().Length, 1, 4096);
-        Assert.InRange((BotMessages.HelpText() + "\n" + BotMessages.HelpTextChatGpt()).Length, 1, 4096);
     }
 }

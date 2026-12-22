@@ -2,6 +2,7 @@
 param(
     [Parameter(ParameterSetName='Status')][switch]$Status,
     [Parameter(Mandatory, ParameterSetName='Logs')][UInt64]$MessageId,
+    [Parameter(Mandatory, ParameterSetName='Audit')][ValidatePattern('^[0-9a-fA-F]{16}\z')][string]$OperationId,
     [Parameter(Mandatory, ParameterSetName='Time')][DateTimeOffset]$At,
     [Parameter(Mandatory, ParameterSetName='Deploy')][switch]$Deploy,
     [switch]$CheckOnly
@@ -55,16 +56,45 @@ df -Pm . | awk 'END{print $4}'
 awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo
 docker inspect -f '{{.State.Status}}' cliproxy 2>/dev/null || echo unknown
 pgrep -fc '^docker compose up .*--build .*mewo-bot' || :
+docker logs --since "$(docker inspect -f '{{.State.StartedAt}}' "$id")" --tail 5000 "$id" 2>&1 | awk '
+/Не удалось проверить доступ к участникам Discord|members_probe_failed/{status="probe_failed"}
+/Сводки по нескольким каналам отключены|members_disabled/{status="disabled"}
+/members_enabled/{status="enabled"}
+/members_incomplete/{status="incomplete"}
+/members_recovered/{status="recovered"}
+END {print status?status:"unknown"}'
 '@
     $lines = @(Invoke-HostCommand ($prefix + $probe.Replace("`r",'')))
-    if ($lines.Count -ne 8 -or $lines[0] -cnotmatch '^[a-f0-9]{40}$' -or
+    if ($lines.Count -ne 9 -or $lines[8] -cnotmatch '^(probe_failed|disabled|incomplete|enabled|recovered|unknown)$' -or $lines[0] -cnotmatch '^[a-f0-9]{40}$' -or
         $lines[2] -cnotmatch '^sha256:[a-f0-9]{64}$' -or $lines[6] -notmatch '^[a-z]+$' -or
         $lines[1] -cnotmatch '^([a-z]+) (\d+) (sha256:[a-f0-9]{64}) (true|false)$') { throw 'status' }
     [pscustomobject]@{
         Commit=$lines[0]; State=$Matches[1]; Restarts=[int]$Matches[2]; Image=$Matches[3]
         ImageMatches=($Matches[3] -eq $lines[2]); OomKilled=($Matches[4] -eq 'true')
         GatewaySignals=[int]$lines[3]; DiskFreeMiB=[int]$lines[4]; MemoryAvailableMiB=[int]$lines[5]; Proxy=$lines[6]
-        DeployProcesses=[int]$lines[7]
+        DeployProcesses=[int]$lines[7]; MembersSignal=$lines[8]
+    }
+}
+
+function Get-AuditEvents {
+    $target = if ($OperationId) { '"operationId":"' + $OperationId.ToLowerInvariant() + '"' } else { '"request":' + $MessageId + ',' }
+    $filter = @'
+set -o pipefail
+docker compose exec -T mewo-bot sh -c 'for f in /app/logs/audit/audit-*.jsonl; do if test -f "$f"; then cat "$f"; fi; done' |
+awk -v target='TARGET' '
+index($0,target) {
+  out=""
+  while (match($0,/"operationId":"[0-9a-f]+"|"(stage|code|tool|scope)":"[a-z_]+"|"(continued|authorFilter|dateFilter|oldest|more)":(true|false)|"(elapsedMs|parts|images|count|bytes)":[0-9]+/)) {
+    field=substr($0,RSTART,RLENGTH)
+    gsub(/"/,"",field)
+    out=out " " field
+    $0=substr($0,RSTART+RLENGTH)
+  }
+  print out
+}' | tail -200
+'@
+    foreach ($row in Invoke-HostCommand ($prefix + $filter.Replace("'TARGET'", "'$target'").Replace("`r",''))) {
+        if ($row -cmatch '^ operationId:[0-9a-f]{16}( (stage|code|scope|tool):[a-z_]{1,48}| (continued|authorFilter|dateFilter|oldest|more):(true|false)| (elapsedMs|parts|images|count|bytes):[0-9]+)+$') { $row.Trim() }
     }
 }
 
@@ -112,6 +142,11 @@ try {
     $stage = 'SSH connection / trusted host'
     $credential = [pscredential]::new($cfg.SshUser,(ConvertTo-SecureString $cfg.SshPassword -AsPlainText -Force))
     $session = New-SSHSession -ComputerName $cfg.SshHost -Credential $credential -ErrorOnUntrusted -ConnectionTimeout 30 -KeepAliveInterval 15
+    if ($PSCmdlet.ParameterSetName -in 'Logs','Audit') {
+        $stage = 'audit query'
+        Get-AuditEvents
+        if ($OperationId) { return }
+    }
     if ($PSCmdlet.ParameterSetName -in 'Logs','Time') {
         $stage = 'log query'
         Get-MessageEvents

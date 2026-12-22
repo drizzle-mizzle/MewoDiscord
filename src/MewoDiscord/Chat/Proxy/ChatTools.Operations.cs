@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using MewoDiscord.Chat.Memory;
 using static MewoDiscord.Chat.Proxy.ChatGptClient;
 
@@ -5,15 +6,18 @@ namespace MewoDiscord.Chat.Proxy;
 
 internal sealed partial class ChatTools
 {
+    private ulong? OperationOwner => history is { Reports.Explicit: true, RequesterId: > 0 } ? history.RequesterId : null;
+
     internal void RecordNotice(string code, bool retryable = false)
     {
         var tool = _reports?.PreviewOnly == true ? "list_channels" :
             _reports?.Explicit == true ? "summarize_channels" : "summarize_period";
-        _memory.Record(_time, tool, "error", code, retryable);
+        _memory.Record(_time, tool, "error", code, retryable, owner: OperationOwner, scope: ScopeName, operationId: Job.Audit?.Id);
     }
 
     internal void RecordPreview(int count) =>
-        _memory.Record(_time, "list_channels", "success", count == 0 ? "empty" : "ok");
+        _memory.Record(_time, "list_channels", "success", count == 0 ? "empty" : "ok", owner: OperationOwner,
+            scope: ScopeName, operationId: Job.Audit?.Id);
 
     internal void RecordMedia()
     {
@@ -31,7 +35,8 @@ internal sealed partial class ChatTools
     }
 
     internal void RecordResponseFailure(ChatReply reply) =>
-        _memory.Record(_time, "chat_response", "error", reply.Unauthorized ? "unauthorized" : reply.Failure?.Code ?? "model_unavailable", !reply.Unauthorized);
+        _memory.Record(_time, "chat_response", "error", reply.Unauthorized ? "unauthorized" : reply.Failure?.Code ?? "model_unavailable",
+            !reply.Unauthorized, owner: OperationOwner, scope: ScopeName, operationId: Job.Audit?.Id);
 
     private void TrackOperation(string name, ChatTurn result, bool truncated)
     {
@@ -61,57 +66,53 @@ internal sealed partial class ChatTools
                 _ => "error"
             };
             var local = _reports?.Ran != true && Directory?.Exposed.Count is null or 0;
+            var reportCode = Enum.TryParse<AuditCode>(code.Replace("_", ""), true, out var value) ? value : AuditCode.Failed;
+            Job.Audit?.Record(AuditStage.SummaryCompleted, reportCode, name, Job.Read);
+            Job.Audit?.Record(AuditStage.ToolFinished, reportCode, name);
             _memory.Record(_time, name, status, code, code is "timeout" or "read_failed" or "digest_failed" || code.StartsWith("proxy_", StringComparison.Ordinal),
                 local ? Job.Read : null, local && Job.Channels > 0 ? Job.Channels : null,
-                Job.AccessDenied ? null : Job.Read > 0);
+                Job.AccessDenied ? null : Job.Read > 0, owner: OperationOwner, scope: ScopeName, operationId: Job.Audit?.Id);
             return;
         }
 
-        var first = result.Text.Split('\n', 2)[0];
-        var outcome = first switch
+        var outcome = result.Outcome != AuditCode.Ok ? result.Outcome : history?.Outcome ?? AuditCode.Ok;
+        if (outcome == AuditCode.Ok)
         {
-            "[channel unavailable]" or "[channel selection unavailable]" => "channel_unavailable",
-            "[tool failed or invalid arguments]" => "tool_failed",
-            "[history exhausted]" => "history_exhausted",
-            "[invalid message search arguments]" or "[invalid message search dates]" or
-                "[message search author unavailable or ambiguous]" => "invalid_arguments",
-            "[message search unavailable]" or "[search anchor unavailable]" => "unavailable",
-            "[message index not ready; search incomplete]" => "indexing",
-            _ when name == "search_messages" && first.Contains("incomplete", StringComparison.Ordinal) => "partial_coverage",
-            _ when name == "check_channel_access" && first.Contains("\"unavailable\"", StringComparison.Ordinal) => "unavailable",
-            "[search image unavailable]" => "source_unavailable",
-            _ when name == "search_messages" && first.StartsWith("[message search: 0 hits;", StringComparison.Ordinal) => "empty",
-            _ when name == "read_history" && first.StartsWith("[channel history: 0 messages,", StringComparison.Ordinal) => "empty",
-            "[invalid image search arguments]" => "invalid_arguments",
-            _ when name == "attach_images" && first.StartsWith("[invalid image selection", StringComparison.Ordinal) => "invalid_arguments",
-            _ when name is "get_avatar" or "search_web_images" && result.ImageDataUrls.Count == 0 => "source_unavailable",
-            "[image search author unavailable or ambiguous]" => "invalid_arguments",
-            "[no matching image search to continue]" => "unavailable",
-            "[image selection exceeds limit]" => "limit",
-            "[message unavailable]" or "[file unavailable]" or "[video unavailable]" or "[images unavailable]" => "source_unavailable",
-            "[image search unavailable]" or "[period unavailable]" or "[report unavailable]" or "[music lookup unavailable]" => "unavailable",
-            _ when name == "identify_music" => result.Text.Contains("[music match unavailable]", StringComparison.Ordinal)
-                ? "no_match" : result.Text.Contains("[music match ", StringComparison.Ordinal) ? "match" : "invalid_arguments",
-            _ when name is "open_video" or "inspect_video" && result.ImageDataUrls.Count == 0 => "no_frames",
-            _ when first.StartsWith("[select ", StringComparison.Ordinal) => "invalid_arguments",
-            _ when name == "search_images" && history?.ImageSearchPartial == true => "partial_coverage",
-            _ when truncated || name == "read_period" && history?.PartialCoverage != null => "partial_coverage",
-            _ => "ok"
-        };
+            outcome = name switch
+            {
+                "get_avatar" or "search_web_images" or "inspect_images" when result.ImageDataUrls.Count == 0 => AuditCode.SourceUnavailable,
+                "open_video" or "inspect_video" when result.ImageDataUrls.Count == 0 => AuditCode.NoFrames,
+                "search_images" when history?.ImageSearchPartial == true => AuditCode.PartialCoverage,
+                "read_period" when history?.PartialCoverage != null => AuditCode.PartialCoverage,
+                _ when truncated => AuditCode.PartialCoverage,
+                _ => AuditCode.Ok
+            };
+        }
+
         var state = outcome switch
         {
-            "ok" or "match" or "no_match" or "history_exhausted" or "empty" => "success",
-            "partial_coverage" or "no_frames" => "partial",
+            AuditCode.Ok or AuditCode.Direct or AuditCode.PreviewRequired or AuditCode.Match or AuditCode.NoMatch or
+                AuditCode.HistoryExhausted or AuditCode.Empty => "success",
+            AuditCode.PartialCoverage or AuditCode.NoFrames => "partial",
             _ => "error"
         };
-        _memory.Record(_time, name, state, outcome, outcome is "tool_failed" or "indexing");
+        Job.Audit?.Record(AuditStage.ToolFinished, outcome, name);
+        _memory.Record(_time, name, state, AuditEvent.Name(outcome), outcome is AuditCode.ToolFailed or AuditCode.Indexing,
+            owner: name is "search_messages" or "read_around" or "add_member_note" or "read_first_message" or "read_member_source" or "ensure_member_record" or "get_member_info"
+                ? history?.RequesterId : OperationOwner, scope: ScopeName, operationId: Job.Audit?.Id,
+            oldest: name == "search_messages" ? history?.LastSearch?.Oldest : null,
+            more: name == "search_messages" ? history?.LastSearch?.More : null,
+            searches: name == "search_messages" ? Job.Audit?.Searches : null,
+            windows: name == "read_around" ? Job.Audit?.Windows : null);
     }
+
+    internal ulong[] SourceChannels => [.. _dependencies.Concat(Directory?.Exposed ?? []).Distinct().Order()];
 
     internal ChatTurn Remember(ChatTurn turn, ulong requestId, string question, ChatContext context, bool generated)
     {
-        var channels = _dependencies.Concat(Directory?.Exposed ?? []).Distinct().Order().ToArray();
+        var channels = SourceChannels;
         var sources = new List<ulong> { requestId };
-        if (history?.QuotedId is { } quoted)
+        if (history?.QuotedId is { } quoted && history.ReadSources.Any(item => item.Id == quoted))
         {
             sources.Add(quoted);
         }

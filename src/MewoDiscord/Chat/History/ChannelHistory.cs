@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using System.Globalization;
 using Discord;
 using Discord.Rest;
@@ -28,6 +29,16 @@ internal sealed partial class ChannelHistory(
     private int _sheets = 2;
 
     internal ChannelReports? Reports { get; init; }
+    internal Records.MemberTools? Members { get; set; }
+    internal OperationContext? Audit { get; set; }
+    internal AuditCode Outcome { get; set; }
+
+    private string Result(AuditCode code, string text)
+    {
+        Outcome = code;
+        return text;
+    }
+
     internal ChannelReports? Directory { get; init; }
     internal Func<ulong[], bool, Task<bool>>? VerifyChannels { get; init; }
     internal Func<ulong, ulong, Task<ChannelMessage?>>? FetchSource { get; init; }
@@ -55,7 +66,7 @@ internal sealed partial class ChannelHistory(
         bool HasHistory(IGuildUser user) => ChatGptSessionVisibility.ResolveAccess(guild, user, target)
             is { Permissions: { ViewChannel: true, ReadMessageHistory: true } };
 
-        return () => HasHistory(guild.GetUser(viewer.Id) ?? viewer) && HasHistory(guild.CurrentUser);
+        return () => guild.GetUser(viewer.Id) is { } member && HasHistory(member) && HasHistory(guild.CurrentUser);
     }
 
     internal static RequestOptions HistoryOptions(CancellationToken token) => new()
@@ -90,13 +101,19 @@ internal sealed partial class ChannelHistory(
         var clock = ChannelClock.At(request.Timestamp);
         var repeat = retry is { Repeat: true } ? retry.Original : null;
         var query = repeat?.Question ?? request.Content;
-        var selection = requested ?? ChannelSelection.Parse(query, guild.TextChannels.Select(c => new ReportChannel(c.Id, c.Name)));
+        var selection = requested ?? ChannelSelection.Parse(query, guild.TextChannels.Select(c => new ReportChannel(c.Id, c.Name)), id);
+        var recentSearch = MessageSearch.Recent(session.LastSearch, request.Author.Id, request.Timestamp);
         var prior = reviewer != null ? previous : MessageSearch.Continuation(session.LastSearch, request.Author.Id, request.Timestamp,
             request.Reference?.MessageId.IsSpecified == true ? request.Reference.MessageId.Value : null, session.LastMessageId, query, selection);
+        if (selection.Explicit || prior?.Selection.Explicit == true || prior?.Dependencies is { Length: > 0 })
+        {
+            await MemberDirectory.EnsureAsync(guild, rest, reportToken);
+        }
+
         if (prior?.Dependencies is { Length: > 0 } dependencies &&
             !dependencies.All(new ReportChannels(guild, viewer, id, false, ChannelSelection.Local).SnapshotAccess()))
         {
-            return null;
+            prior = null;
         }
 
         if (prior != null)
@@ -107,6 +124,11 @@ internal sealed partial class ChannelHistory(
         var reports = ChannelReports.Create(guild, viewer, id, query, selection, reviewer == null ? null : request.Author.Id, (target, allowed, token) =>
             ForChannel(target, allowed, token, null, null));
         var local = ForChannel(id, _ => true, reportToken, recent, reports);
+        if (reviewer == null && Records.GuildMemory.Current is { } memory)
+        {
+            local.Members = new(guild, request, rest, session, local, memory.Members);
+        }
+
         if (retry is { Repeat: false })
         {
             local.BindQuotedReport(retry.Original);
@@ -121,10 +143,13 @@ internal sealed partial class ChannelHistory(
             return new ChannelHistory(guild.Id, target, session.StartMessageId, request.Id, count, PageAsync, MessageAsync, activity,
                 clock: clock, query: query, repeat: repeat)
             {
+                Index = crossChannel == null || reviewer != null ? null : Records.GuildMemory.Current?.Searches,
                 ImagePage = crossChannel == null ? null : ImagePageAsync,
                 SearchPage = crossChannel == null ? null : SearchAsync,
                 AroundPage = crossChannel == null ? null : AroundAsync,
                 PreviousSearch = crossChannel == null ? null : prior,
+                RecentSearch = crossChannel == null || reviewer != null ? null :
+                    prior ?? (recentSearch is { Selection.Explicit: false, Dependencies: null or { Length: 0 } } && !selection.Explicit ? recentSearch : null),
                 VerifyChannels = crossChannel == null ? null : (ids, refresh) => crossChannel.Permissions!.VerifyAsync(rest, ids, token, refresh),
                 FetchSource = crossChannel == null ? null : async (source, key) =>
                     await ForChannel(source, crossChannel.Permissions!.Allowed, token, null, null).FetchMessageAsync(key),
@@ -209,7 +234,7 @@ internal sealed partial class ChannelHistory(
     {
         if (!More)
         {
-            return "[history exhausted]";
+            return Result(AuditCode.HistoryExhausted, "[history exhausted]");
         }
 
         var count = Math.Min(PageSize, _remaining);
@@ -224,6 +249,8 @@ internal sealed partial class ChannelHistory(
         }
 
         var status = More ? $"up to {_remaining} older messages allowed" : "end or limit";
+        Outcome = items.Length == 0 ? AuditCode.Empty : AuditCode.Ok;
+        Audit?.Record(AuditStage.HistoryRead, Outcome, count: items.Length, source: channelId);
         return $"[channel history: {items.Length} messages, oldest first; {status}]\n{Hint}\n" +
             string.Join('\n', items.Reverse().Select(item => item.Describe(false, clock)));
     }
@@ -232,23 +259,27 @@ internal sealed partial class ChannelHistory(
     {
         if (ids.Length is < 1 or > 5)
         {
-            return "[select 1 to 5 message IDs]";
+            return Result(AuditCode.InvalidArguments, "[select 1 to 5 message IDs]");
         }
 
         var rows = new List<string>();
+        var read = 0;
         foreach (var key in ids.Distinct())
         {
             if (await FindAsync(key) is { } item)
             {
+                read++;
                 Sources.Add(item.Id);
                 rows.Add($"{item.Describe(true, clock)}\n[link: {LinkPrefix}{SourceChannel(item.Id)}/{item.Id}]");
             }
             else
             {
+                Outcome = AuditCode.SourceUnavailable;
                 rows.Add("[message unavailable]");
             }
         }
 
+        Audit?.Record(AuditStage.HistoryRead, Outcome, count: read);
         return string.Join('\n', rows);
     }
 
@@ -269,7 +300,7 @@ internal sealed partial class ChannelHistory(
     {
         if (!CanInspect || keys.Length is < 1 or > 10 || keys.Length > _images || budget.Available(true) == 0)
         {
-            return new("user", "[image selection exceeds limit]", []);
+            return new("user", "[image selection exceeds limit]", []) { Outcome = AuditCode.Limit };
         }
 
         var selected = new List<SheetImage>();
@@ -295,15 +326,20 @@ internal sealed partial class ChannelHistory(
     {
         _sheets--;
         _images -= requested;
+        var available = _downloads.Remaining;
         var sheet = selected.Count == 0 ? null :
             await ImageSheet.RenderAsync(selected, client ?? MediaDownload.ChatHttp, _downloads, NextPrefix());
-        return sheet != null && budget.TryAdd(sheet.Jpeg.Length, true) ? sheet : null;
+        var accepted = sheet != null && budget.TryAdd(sheet.Jpeg.Length, true);
+        Audit?.Record(AuditStage.Attachment, !accepted ? AuditCode.SourceUnavailable :
+            sheet!.Cells.Count < requested ? AuditCode.PartialCoverage : AuditCode.Ok,
+            count: requested, bytes: available - _downloads.Remaining, images: accepted ? sheet!.Cells.Count : 0);
+        return accepted ? sheet : null;
     }
 
-    internal async Task<string?> ReopenAsync(ulong id, ulong origin = 0)
+    internal async Task<string?> ReopenAsync(ulong id, ulong origin = 0, bool verifiedSource = false, ulong? author = null)
     {
         var remote = origin != 0 && origin != channelId;
-        if (!remote && id <= start || id >= _current || _lookups <= 0 || !CanUseSources ||
+        if (!remote && id <= start && !verifiedSource && !_anchors.ContainsKey(id) || id == 0 || id >= _current || _lookups <= 0 || !CanUseSources ||
             remote && (Reports?.SearchTargets().Contains(origin) != true || FetchSource == null || !Reports.Track([origin])))
         {
             return null;
@@ -311,15 +347,46 @@ internal sealed partial class ChannelHistory(
 
         _lookups--;
         var fresh = remote ? await FetchSource!(origin, id) : await message(id);
-        if (fresh?.Id != id || !CanUseSources || remote && fresh.ChannelId != origin)
+        if (fresh?.Id != id || !CanUseSources || author != null && fresh.AuthorId != author ||
+            (remote ? fresh.ChannelId != origin : fresh.ChannelId != 0 && fresh.ChannelId != channelId))
         {
+            _anchors.Remove(id);
             _messages.Remove(id);
             return null;
         }
 
         _messages[id] = fresh;
+        if (verifiedSource)
+        {
+            RegisterAnchor(id);
+        }
+
         Sources.Add(id);
+        Audit?.Record(AuditStage.HistoryRead, count: 1, source: SourceChannel(id));
         return $"{fresh.Describe(true, clock)}\n[link: {LinkPrefix}{SourceChannel(id)}/{id}]";
+    }
+
+    internal bool RegisterQuote(ChannelMessage item)
+    {
+        if (Reports?.Explicit == true || !CanUseSources || item.ChannelId != channelId || item.Id != QuotedId ||
+            item.Id == 0 || item.Id >= _current || _remaining == 0)
+        {
+            return false;
+        }
+
+        _messages[item.Id] = item;
+        RegisterAnchor(item.Id);
+        return true;
+    }
+
+    private void RegisterAnchor(ulong id)
+    {
+        var after = _period is { } p ? SnowflakeUtils.ToSnowflake(p.Start) - 1 : 0;
+        var before = _period is { } q ? Math.Min(_current, SnowflakeUtils.ToSnowflake(q.End)) : _current;
+        if (id > after && id < before)
+        {
+            _anchors[id] = (after, before);
+        }
     }
 
     internal Dictionary<ulong, ulong>? Origins(ulong[] sources)
@@ -347,6 +414,6 @@ internal sealed partial class ChannelHistory(
             _messages[id] = item = fetched?.Id == id ? fetched : null;
         }
 
-        return item;
+        return CanUseSources ? item : null;
     }
 }

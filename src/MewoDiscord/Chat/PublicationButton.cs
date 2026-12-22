@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using Discord;
 using Discord.Interactions;
 using Discord.Rest;
@@ -25,9 +26,12 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
     {
         var denied = reports.Route != AccessRoute.Preview;
         var id = new PublicationId(entry.GuildId, entry.ChannelId, message.Id, message.Author.Id, denied);
-        var item = _queue.Offer(id, new(message, rest, entry, retry, reports.Selection, history.PreviousSearch));
+        var audit = history.Audit;
+        var item = _queue.Offer(id, new(message, rest, entry, retry, reports.Selection, history.PreviousSearch),
+            audit, () => EndReview(audit, entry, AuditStage.Expired, AuditCode.Expired));
         if (item == null)
         {
+            audit?.Finish(AuditStage.Blocked, AuditCode.Busy);
             await message.Channel.SendMessageAsync(BotMessages.ReviewBusy(), allowedMentions: AllowedMentions.None);
             return;
         }
@@ -39,6 +43,11 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
             var sent = await message.Channel.SendMessageAsync(denied ? BotMessages.ReviewDenied() : BotMessages.ReviewOffer(),
                 components: buttons, allowedMentions: AllowedMentions.None, messageReference: new MessageReference(message.Id));
             item.Message = sent.Id;
+            if (audit != null)
+            {
+                audit.Pending = true;
+                audit.Record(AuditStage.ReviewOffered, denied ? AuditCode.AccessDenied : AuditCode.PreviewRequired);
+            }
         }
         catch
         {
@@ -78,6 +87,7 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
             {
                 if (action == "cancel")
                 {
+                    EndReview(item.Audit, item.Request.Entry, AuditStage.Cancelled, AuditCode.Cancelled);
                     await StatusAsync(component, BotMessages.ReviewCancelled());
                     return;
                 }
@@ -98,6 +108,18 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
         change.Components = buttons ?? new ComponentBuilder().Build();
     });
 
+    private static void EndReview(OperationContext? audit, ChatGptSessionStore.SessionEntry entry, AuditStage stage, AuditCode code)
+    {
+        if (audit?.Finish(stage, code) == true)
+        {
+            audit.TrackReview(entry.Runtime.Memory, stage, code);
+        }
+    }
+
+    private static AuditCode Changed(Ticket item) =>
+        ChatGptSessionStore.FindLastActive(item.Id.Channel) != item.Request.Entry ? AuditCode.SessionChanged :
+        item.Access?.AudienceChanged == true ? AuditCode.AudienceChanged : AuditCode.AccessChanged;
+
     private static bool Current(Ticket item) =>
         ChatGptSessionStore.FindLastActive(item.Id.Channel) == item.Request.Entry &&
         (!item.Id.AdminOnly || item.Access?.ReviewerIsAdmin == true) &&
@@ -107,6 +129,9 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
         Ticket item, ReportJob job, CancellationToken token)
     {
         var request = item.Request;
+        var audit = job.Audit = item.Audit;
+        audit?.Record(AuditStage.ReviewOpened, actor: user.Id);
+        var failure = AuditCode.VerifyFailed;
         var ready = false;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromMinutes(ReportJob.TimeoutMinutes));
@@ -121,12 +146,15 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
                 return;
             }
 
+            history.Audit = audit;
             item.Access = access;
             if (!Current(item) || !await access.VerifyAsync(request.Rest, request.Selection.Ids, job.Token) || !Current(item))
             {
                 return;
             }
 
+            audit?.Record(AuditStage.AccessRechecked);
+            failure = AuditCode.ModelUnavailable;
             var cancel = new ComponentBuilder().WithButton(BotMessages.ReportCancel(), $"{Prefix}:cancel:{item.Key}", ButtonStyle.Secondary);
             var status = await StatusAsync(component, BotMessages.ReviewWorking(), cancel.Build());
             item.Message = status.Id;
@@ -151,6 +179,9 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
                 job.AccessDenied || !tools.Used || reports.Exposed.Count == 0 ||
                 job.Started && (job.Channels == 0 || reports.Skipped > 0))
             {
+                failure = !Current(item) ? Changed(item) : job.Token.IsCancellationRequested ? AuditCode.Timeout :
+                    !tools.CanDeliver || job.AccessDenied ? AuditCode.AccessChanged :
+                    job.Started ? AuditCode.DigestFailed : AuditCode.ReadFailed;
                 return;
             }
 
@@ -172,15 +203,18 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
             var max = Math.Min((ulong)component.AttachmentSizeLimit, DiscordLimits.UploadLimit(request.Message.Channel, PublicationDraft.MaxBytes));
             if (!draft.Fits(max))
             {
+                failure = AuditCode.SizeLimit;
                 reason = BotMessages.ReviewSize();
                 return;
             }
 
+            failure = AuditCode.AccessChanged;
             if (!access.CanPost(draft.Images.Length > 0) || !await access.VerifyAsync(request.Rest, request.Selection.Ids, job.Token))
             {
                 return;
             }
 
+            audit?.Record(AuditStage.AccessRechecked);
             for (var i = 0; i < draft.Count; i++)
             {
                 if (!Current(item) || job.Token.IsCancellationRequested)
@@ -210,9 +244,14 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
             var confirm = await component.FollowupAsync(BotMessages.ReviewConfirm($"<#{item.Id.Channel}>"),
                 components: buttons, ephemeral: true, allowedMentions: AllowedMentions.None);
             ready = _queue.Ready(item, confirm.Id, draft);
+            if (ready)
+            {
+                audit?.TrackReview(request.Entry.Runtime.Memory, AuditStage.ReviewReady, AuditCode.Ok);
+            }
         }
         catch (Exception ex)
         {
+            failure = job.Token.IsCancellationRequested ? AuditCode.Timeout : AuditCode.Failed;
             BotLogger.Warning("Чат: закрытый предпросмотр не готов ({ErrorType})", ex.GetType().Name);
         }
         finally
@@ -220,6 +259,12 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
             if (!ready)
             {
                 _queue.Close(item);
+                if (failure == AuditCode.AccessChanged)
+                {
+                    failure = Changed(item);
+                }
+
+                EndReview(audit, request.Entry, AuditStage.Failed, failure);
                 await StatusAsync(component, job.Cancelled ? BotMessages.ReviewCancelled() : reason);
             }
         }
@@ -235,6 +280,7 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
             {
                 if (!Current(item))
                 {
+                    item.Audit?.Record(AuditStage.AccessRechecked, Changed(item));
                     job.Cancel();
                     return;
                 }
@@ -274,7 +320,11 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
 
     private static async Task PublishAsync(SocketMessageComponent component, Ticket item, CancellationToken token)
     {
+        var audit = item.Audit;
+        var stage = AuditStage.Blocked;
+        var code = AuditCode.AccessChanged;
         var sent = 0;
+        var inFlight = false;
         var draft = item.Draft!;
         var request = item.Request;
         var channel = request.Message.Channel;
@@ -290,6 +340,15 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
                 return;
             }
 
+            audit?.Record(AuditStage.AccessRechecked);
+            if (audit == null || !await audit.ApproveAsync(item.Reviewer, draft))
+            {
+                reason = BotMessages.ReviewAuditFailed();
+                code = AuditCode.AuditUnavailable;
+                return;
+            }
+
+            audit.Record(AuditStage.PublicationStarted, count: draft.Count, images: draft.Images.Length);
             var options = new RequestOptions { CancelToken = token, RetryMode = RetryMode.AlwaysFail, Timeout = 15000 };
             async Task<IUserMessage> SendAsync(int index)
             {
@@ -299,11 +358,14 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
                     throw new UnauthorizedAccessException();
                 }
 
-                IUserMessage message = index < draft.Parts.Length
+                inFlight = true;
+                var message = index < draft.Parts.Length
                     ? await channel.SendMessageAsync(draft.Parts[index], allowedMentions: AllowedMentions.None,
                         flags: MessageFlags.SuppressEmbeds, options: options)
                     : await SendImagesAsync(draft, files => channel.SendFilesAsync(files, allowedMentions: AllowedMentions.None, options: options));
+                inFlight = false;
                 sent++;
+                audit.Record(AuditStage.PartDelivered, delivered: message.Id, images: index == draft.Parts.Length ? draft.Images.Length : 0);
                 return message;
             }
 
@@ -312,15 +374,24 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
                 Trace: new(request.Message.Timestamp, "publication", [item.Id.Request], []));
             var reply = new ChatGptClient.ChatReply(string.Join('\n', draft.Parts), draft.Images);
             await DeliverAsync(entry, turn, reply, draft.Parts, SendAsync, message => message.Id);
+            stage = AuditStage.Completed;
+            code = AuditCode.Ok;
             reason = BotMessages.ReviewSent();
         }
         catch (Exception ex)
         {
-            reason = BotMessages.ReviewPartial(sent.ToString());
+            (stage, code) = sent == draft.Count ? (AuditStage.Completed, AuditCode.Ok) :
+                sent > 0 ? (AuditStage.PartialDelivery, AuditCode.PartialDelivery) :
+                inFlight ? (AuditStage.DeliveryUnknown, AuditCode.DeliveryUnknown) :
+                ex is UnauthorizedAccessException ? (AuditStage.Blocked, AuditCode.AccessChanged) :
+                (AuditStage.Failed, AuditCode.VerifyFailed);
+            reason = sent == draft.Count ? BotMessages.ReviewSent() :
+                inFlight ? BotMessages.ReviewPartial(sent.ToString()) : BotMessages.ReviewUnavailable();
             BotLogger.Warning("Чат: публикация прервана ({ErrorType})", ex.GetType().Name);
         }
         finally
         {
+            EndReview(audit, entry, stage, code == AuditCode.AccessChanged ? Changed(item) : code);
             if (locked)
             {
                 if (sent > 0)

@@ -20,6 +20,12 @@ internal enum FailureKind
     Interaction,
     Startup,
     Storage,
+    Audit,
+    AccessCheck,
+    AccessDenied,
+    ScopeViolation,
+    ForeignButton,
+    Publication,
     Voice
 }
 
@@ -46,6 +52,7 @@ internal sealed class FailureGate
 public static partial class BotLogger
 {
     private const string CommandsThreadKey = "commands";
+    private const string AccessThreadKey = "access";
 
     internal const string ChatGptThreadKey = "CHATGPT";
 
@@ -96,6 +103,18 @@ public static partial class BotLogger
 
         if (AppConfig.UseChatGpt)
         {
+            if (!_threads.ContainsKey(AccessThreadKey))
+            {
+                try
+                {
+                    _threads[AccessThreadKey] = await channel.CreateThreadAsync("Доступ к каналам", ThreadType.PublicThread);
+                }
+                catch (Exception ex)
+                {
+                    Warning("Ветка аудита недоступна ({Type})", ex.GetType().Name);
+                }
+            }
+
             if (!_threads.TryGetValue(ChatGptThreadKey, out var thread))
             {
                 thread = await channel.CreateThreadAsync("ChatGPT", ThreadType.PublicThread);
@@ -147,6 +166,23 @@ public static partial class BotLogger
 
         var text = $"⚠️ {RenderTemplate(template, args)}";
         BackgroundTasks.Run(() => channel.SendMessageAsync(text, allowedMentions: AllowedMentions.None));
+    }
+
+    internal static async Task SendAuditAsync(ulong guildId, Func<bool, string> format)
+    {
+        if (!_threads.TryGetValue(AccessThreadKey, out var thread) ||
+            _client?.GetChannel(_channelId) is not SocketTextChannel channel || channel.Guild.Id != guildId)
+        {
+            return;
+        }
+
+        var guild = channel.Guild;
+        var users = guild.Users;
+        var adminOnly = Program.GuildMembersEnabled && guild.IsConnected && guild.HasAllMembers &&
+            users.Count > 0 && users.Count == guild.MemberCount && users.All(user => user.Id == guild.CurrentUser.Id ||
+                ((IGuildUser)user).RoleIds.All(id => guild.GetRole(id) != null) &&
+                (user.GuildPermissions.Administrator || !user.GetPermissions(channel).ViewChannel));
+        await thread.SendMessageAsync(format(adminOnly), allowedMentions: AllowedMentions.None);
     }
 
     public static void LogCommand(string template, params object[] args)

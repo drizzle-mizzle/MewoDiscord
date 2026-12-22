@@ -61,6 +61,12 @@ internal sealed class ReportChannels(SocketGuild guild, IGuildUser viewer, ulong
     }
 
     internal bool Ready => Capture() != null;
+    internal bool AudienceChanged => Reviewing && _initial != null &&
+        Capture(guild, viewer, destinationId, publicOnly) is { } audience && !_initial.SameReaders(audience);
+
+    internal MemberStatus Failure => MemberDirectory.StatusOf(guild) is var status && status != MemberStatus.Ready
+        ? status : MemberDirectory.MissingRole(guild)
+            ? MemberStatus.UnknownRole : MemberStatus.AccessUnavailable;
 
     // Один снимок аудитории на проверку набора каналов. Между запросами его не переиспользуем.
     internal Func<ulong, bool> SnapshotAccess()
@@ -94,7 +100,7 @@ internal sealed class ReportChannels(SocketGuild guild, IGuildUser viewer, ulong
         if (refresh || _verifiedChannels == null)
         {
             var remote = await rest.GetGuildAsync(guild.Id, options);
-            if (remote.OwnerId != guild.OwnerId || !remote.Roles.Select(role => (role.Id, role.Permissions.RawValue))
+            if (!await MemberDirectory.ConfirmAsync(guild, remote, options) || remote.OwnerId != guild.OwnerId || !remote.Roles.Select(role => (role.Id, role.Permissions.RawValue))
                 .ToHashSet().SetEquals(guild.Roles.Select(role => (role.Id, role.Permissions.RawValue))))
             {
                 return false;
@@ -140,13 +146,14 @@ internal sealed class ReportChannels(SocketGuild guild, IGuildUser viewer, ulong
 
     private static ChannelAudience? Capture(SocketGuild guild, IGuildUser viewer, ulong destinationId, bool publicOnly)
     {
-        if (!Program.GuildMembersEnabled || !guild.IsConnected || !guild.HasAllMembers || viewer.GuildId != guild.Id)
+        var users = guild.Users;
+        if (MemberDirectory.StatusOf(guild, users) != MemberStatus.Ready || viewer.GuildId != guild.Id)
         {
             return null;
         }
 
-        return ChannelAudience.Create(guild.MemberCount, viewer.Id, guild.CurrentUser.Id, publicOnly,
-            guild.Users.Select(member => (member.Id, member.IsBot)), id => guild.GetUser(id) is { } member
+        return ChannelAudience.Create(users.Count, viewer.Id, guild.CurrentUser.Id, publicOnly,
+            users.Select(member => (member.Id, member.IsBot)), id => guild.GetUser(id) is { } member
                 ? ChatGptSessionVisibility.ResolveAccess(guild, member, destinationId)?.Permissions : null);
     }
 

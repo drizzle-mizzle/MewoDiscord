@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using System.Text;
 using MewoDiscord.Chat.History;
 using MewoDiscord.Chat.Proxy;
@@ -31,12 +32,16 @@ internal sealed class PublicationQueue<T>(TimeProvider time) where T : class
         internal PublicationDraft? Draft { get; set; }
         internal ReportChannels? Access { get; set; }
         internal bool Sending { get; set; }
+        internal OperationContext? Audit { get; init; }
+        internal Action? OnExpired { get; init; }
     }
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Ticket> _requests = [];
 
-    internal Ticket? Offer(PublicationId id, T request)
+    private readonly Dictionary<string, OperationContext> _closed = [];
+
+    internal Ticket? Offer(PublicationId id, T request, OperationContext? audit = null, Action? expired = null)
     {
         lock (_gate)
         {
@@ -46,7 +51,7 @@ internal sealed class PublicationQueue<T>(TimeProvider time) where T : class
                 return null;
             }
 
-            var ticket = new Ticket(id, request, time.GetUtcNow().AddMinutes(5));
+            var ticket = new Ticket(id, request, time.GetUtcNow().AddMinutes(5)) { Audit = audit, OnExpired = expired };
             _requests.Add(ticket.Key, ticket);
             return ticket;
         }
@@ -62,8 +67,12 @@ internal sealed class PublicationQueue<T>(TimeProvider time) where T : class
                 _requests.Values.Any(other => other.Reviewer == user) ||
                 _requests.Values.Count(other => other.Reviewer != 0) >= 2)
             {
+                Reject(key, item, user, !admin && item != null && user != item.Id.Owner ? AuditCode.ForeignButton :
+                    item?.Reviewer > 0 ? AuditCode.Replay : AuditCode.Busy);
                 return null;
             }
+
+            item.Audit?.Reviewer = user;
 
             item.Reviewer = user;
             item.Active = job;
@@ -82,6 +91,7 @@ internal sealed class PublicationQueue<T>(TimeProvider time) where T : class
                 return false;
             }
 
+            item.Audit?.Record(AuditStage.ReviewReady, count: draft.Count, images: draft.Images.Length);
             item.Draft = draft;
             item.Active = null;
             item.Message = buttonMessage;
@@ -99,12 +109,13 @@ internal sealed class PublicationQueue<T>(TimeProvider time) where T : class
                 item.Message != message || item.Reviewer != user || item.Sending || user == 0 ||
                 !cancel && item.Draft == null)
             {
+                Reject(key, item, user, item != null && item.Reviewer != user ? AuditCode.ForeignButton : AuditCode.Replay);
                 return null;
             }
 
             if (cancel)
             {
-                _requests.Remove(key);
+                Close(item);
                 item.Active?.Cancel();
             }
             else
@@ -116,11 +127,25 @@ internal sealed class PublicationQueue<T>(TimeProvider time) where T : class
         }
     }
 
+    private void Reject(string key, Ticket? item, ulong actor, AuditCode code)
+    {
+        var audit = item?.Audit ?? _closed.GetValueOrDefault(key);
+        audit?.Record(AuditStage.ButtonRejected, item == null ? AuditCode.Replay : code, actor: actor);
+    }
+
     internal void Close(Ticket item)
     {
         lock (_gate)
         {
-            _requests.Remove(item.Key);
+            if (_requests.Remove(item.Key) && item.Audit != null)
+            {
+                if (_closed.Count >= 64)
+                {
+                    _closed.Remove(_closed.Keys.First());
+                }
+
+                _closed[item.Key] = item.Audit;
+            }
         }
     }
 
@@ -130,7 +155,8 @@ internal sealed class PublicationQueue<T>(TimeProvider time) where T : class
         {
             foreach (var item in _requests.Values.Where(i => !i.Sending && i.Expires <= time.GetUtcNow()).ToArray())
             {
-                _requests.Remove(item.Key);
+                Close(item);
+                item.OnExpired?.Invoke();
                 item.Active?.Cancel();
             }
         }

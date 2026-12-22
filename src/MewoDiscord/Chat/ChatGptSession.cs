@@ -32,6 +32,11 @@ public class ChatGptSession
             return;
         }
 
+        if (turn.Transient)
+        {
+            return;
+        }
+
         Videos = turn.VideoUpdate ?? Videos;
         var text = ChatGptClient.BuildAssistantTurnText(delivered);
         var trace = turn.Trace == null ? null : Memory.Observe(turn.Trace, turn.Text, text, deliveredId);

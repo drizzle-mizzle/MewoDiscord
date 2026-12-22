@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using System.Text.RegularExpressions;
 using Discord;
 using MewoDiscord.Chat.Proxy;
@@ -55,7 +56,7 @@ internal sealed partial class ChannelHistory
         }
 
         _previousSearch = progress;
-        if (allowDirect && previous == turns[^1] && (QuotedId == null || QuotedId == anchor) && query.Length <= 128)
+        if (allowDirect && RecentSearch == null && previous == turns[^1] && (QuotedId == null || QuotedId == anchor) && query.Length <= 128)
         {
             _directRefinement = _period != null && DateReplyRegex().IsMatch(query);
             _directContinue = progress.Before > 0 && ContinueRegex().IsMatch(query);
@@ -82,7 +83,7 @@ internal sealed partial class ChannelHistory
     {
         if (!CanSearchImages || budget.Available(true) == 0 || CheckLocalAccess?.Invoke() == false)
         {
-            return new("user", "[image search unavailable]", []);
+            return new("user", "[image search unavailable]", []) { Outcome = AuditCode.Unavailable };
         }
 
         mode ??= _directContinue ? "continue" : "new";
@@ -94,7 +95,7 @@ internal sealed partial class ChannelHistory
             var id = SearchAuthor(author);
             if (id == 0 || resume && id != authorId)
             {
-                return new("user", "[image search author unavailable or ambiguous]", []);
+                return new("user", "[image search author unavailable or ambiguous]", []) { Outcome = AuditCode.InvalidArguments };
             }
 
             authorId = id;
@@ -102,14 +103,14 @@ internal sealed partial class ChannelHistory
 
         if (mode is not ("new" or "continue") || resume && (from != null || through != null))
         {
-            return new("user", "[invalid image search arguments]", []);
+            return new("user", "[invalid image search arguments]", []) { Outcome = AuditCode.InvalidArguments };
         }
 
         if (resume)
         {
             if (_previousSearch is not { Before: > 0 } previous || period != null && period != previous.Period)
             {
-                return new("user", "[no matching image search to continue]", []);
+                return new("user", "[no matching image search to continue]", []) { Outcome = AuditCode.Unavailable };
             }
 
             period = previous.Period;
@@ -118,7 +119,7 @@ internal sealed partial class ChannelHistory
         {
             if (clock?.SearchPeriod(from, through) is not { } selected)
             {
-                return new("user", "[invalid image search arguments]", []);
+                return new("user", "[invalid image search arguments]", []) { Outcome = AuditCode.InvalidArguments };
             }
 
             period ??= selected;
@@ -150,7 +151,7 @@ internal sealed partial class ChannelHistory
             {
                 if (CheckLocalAccess?.Invoke() == false)
                 {
-                    return new("user", "[image search unavailable]", []);
+                    return new("user", "[image search unavailable]", []) { Outcome = AuditCode.Unavailable };
                 }
 
                 batch = await ImagePage!(before, count).WaitAsync(timeout.Token);
@@ -227,7 +228,7 @@ internal sealed partial class ChannelHistory
         {
             if (CheckLocalAccess?.Invoke() == false)
             {
-                return new("user", "[image search unavailable]", []);
+                return new("user", "[image search unavailable]", []) { Outcome = AuditCode.Unavailable };
             }
 
             if (!CanInspect || budget.Available(true) == 0 ||
@@ -247,13 +248,15 @@ internal sealed partial class ChannelHistory
 
         if (CheckLocalAccess?.Invoke() == false)
         {
-            return new("user", "[image search unavailable]", []);
+            return new("user", "[image search unavailable]", []) { Outcome = AuditCode.Unavailable };
         }
 
         skipped += files.Count - _searchFiles.Count;
         SearchProgress = new(RequesterId, period, status == "complete" ? 0 : before,
             status == "complete" ? 0 : skip, scanned, _searchFiles.Count, authorId);
         ImageSearchPartial = skipped > 0 || status != "complete";
+        Audit?.Record(AuditStage.HistoryRead, ImageSearchPartial ? AuditCode.PartialCoverage : AuditCode.Ok,
+            count: scanned, source: channelId, continued: resume, author: authorId != null, dates: period != null);
         var coverage = ImageSearchPartial ? "partial" : "complete";
         BotLogger.Information("Чат: поиск картинок, сообщений {Scanned}, загружено {Loaded}, пропущено {Skipped}, итог {Status}",
             scanned, _searchFiles.Count, skipped, status);

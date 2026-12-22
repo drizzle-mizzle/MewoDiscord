@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using System.Text;
 using System.Text.Json;
 using MewoDiscord.Chat.History;
@@ -49,9 +50,14 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
         BareMention ? history == null ? "[bare mention; channel history unavailable]" :
             $"[bare mention by user {history.RequesterId}]" : null,
         history?.Hint,
+        history?.Members?.Hint,
         history == null ? null : $"[message search scope: {ScopeName}; requester: self; audience: here]",
-        history?.PreviousSearch is { } last
-            ? $"[resuming message search: {JsonSerializer.Serialize(last.Query)}, author: {last.Author?.ToString() ?? "any"}, offset: {last.Offset}]" : null,
+        (history?.RecentSearch ?? history?.PreviousSearch) is { } task
+            ? "[recent message search] " + JsonSerializer.Serialize(task.Variants.Select((v, i) => new
+            {
+                variant = (i + 1).ToString(), query = v.Query, author = v.Author?.ToString(), order = v.Oldest ? "oldest" : "newest",
+                v.Hits, v.More, v.Incomplete, earliest = v.Earliest?.ToString(), v.Period
+            })) : null,
         PrivateReview ? "[private preview only; prepare a complete publishable answer; omit private details unrelated to the request]" : null,
         BareMention ? null : history?.ImageSearchHint,
         history?.FollowUp == null ? null : $"[pending local summary: {history.ReportStart} to {history.ReportEnd}, end exclusive. Use summarize_period only if the requester confirms or asks to redo the previous summary.]",
@@ -101,6 +107,8 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
         {
             await ExecuteAsync("search_messages", JsonSerializer.Serialize(new
             {
+                mode = "continue",
+                variant = "1",
                 query = previous.Query,
                 author = previous.Author?.ToString(),
                 offset = previous.Offset
@@ -202,6 +210,18 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
         if (history != null)
         {
+            if (!PrivateReview && history.Members is { } members)
+            {
+                yield return "get_member_info";
+                yield return "read_first_message";
+                if (members.CanWrite && members.Draft == null)
+                {
+                    yield return "read_member_source";
+                    yield return "ensure_member_record";
+                    yield return "add_member_note";
+                }
+            }
+
             yield return "check_channel_access";
             if (history.CanSearchMessages)
             {
@@ -263,7 +283,7 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
         if (_budget.Available(true) > 0)
         {
-            if (history?.CanSearchImages == true && _reports?.Explicit != true && _remaining >= 4096)
+            if (history?.CanSearchImages == true && history.PreviousSearch == null && _reports?.Explicit != true && _remaining >= 4096)
             {
                 yield return "search_images";
             }
@@ -292,6 +312,13 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
             return new("user", "[tool unavailable]", []);
         }
 
+        history?.Outcome = AuditCode.Ok;
+
+        if (!_systemTools.Contains(name))
+        {
+            Job.Audit?.Record(AuditStage.ToolStarted, tool: name);
+        }
+
         _elapsed.Start();
         _calls++;
         ChatTurn result;
@@ -303,24 +330,28 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
 
             string? Option(string key) => args.TryGetProperty(key, out var value) ? value.GetString() : null;
 
-            _requiresHistory |= name is "read_history" or "read_messages" or "search_messages" or "read_around" or "search_images" or "inspect_images" || name == "get_avatar" && history != null &&
+            _requiresHistory |= name is "get_member_info" or "read_first_message" or "read_member_source" or "add_member_note" or "ensure_member_record" or "read_history" or "read_messages" or "search_messages" or "read_around" or "search_images" or "inspect_images" || name == "get_avatar" && history != null &&
                 ulong.TryParse(Option("user"), out var userId) && history.HasVisibleAuthor(userId);
             var summary = history?.CanReadPeriod == true && ChannelReports.WantsSummary(history.Query);
             var reportBytes = _remaining - 64;
             var ids = name is "channel_stats" or "summarize_channels" && args.TryGetProperty("ids", out _) ? Strings("ids") : [];
             async Task<ChatTurn> ReportAsync(ChannelReports reports, string[] ids, bool statistics = false) =>
-                new("user", await reports.SummarizeAsync(ids, reportBytes, Job, statistics), []);
+                new("user", await reports.SummarizeAsync(ids, reportBytes, Job, statistics), [])
+                { Outcome = Job.Started ? AuditCode.Ok : AuditCode.ChannelUnavailable };
 
             result = name switch
             {
                 _ when _systemTools.Contains(name) => await SystemAsync(name, args),
+                "get_member_info" or "read_first_message" or "read_member_source" or "add_member_note" or "ensure_member_record" => new("user", await history!.Members!.ExecuteAsync(
+                    name, Option("member"), Option("topic"), Option("source"), Option("text"),
+                    args.TryGetProperty("source_ids", out _) ? Strings("source_ids") : [], [.. _dependencies], Job.Token), []),
                 "check_channel_access" => CheckAccess(args),
                 "list_channels" => new("user", _reports!.ListChannels(), []),
                 "read_channel" when summary => await ReportAsync(_reports!, [args.GetProperty("channel").GetString() ?? ""]),
                 "read_period" when summary => await ReportAsync(ChannelReports.Local(history!), []),
-                "read_channel" => new("user", await _reports!.ReadAsync(args.GetProperty("channel").GetString() ?? "", _remaining - 64), []),
+                "read_channel" => await _reports!.ReadTurnAsync(args.GetProperty("channel").GetString() ?? "", _remaining - 64, Job.Audit),
                 "summarize_channels" when ids.Length == 0 && _reports?.Explicit != true =>
-                    new("user", "[select channel IDs or use summarize_period for this channel]", []),
+                    new("user", "[select channel IDs or use summarize_period for this channel]", []) { Outcome = AuditCode.InvalidArguments },
                 "summarize_channels" => await ReportAsync(_reports!, ids),
                 "summarize_period" => await ReportAsync(ChannelReports.Local(history!), []),
                 "channel_stats" => await ReportAsync(_reports is { } scope && (scope.Explicit || ids.Length != 0)
@@ -328,11 +359,11 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
                 "read_period" => new("user", await history!.ReadPeriodAsync(_remaining - 64), []),
                 "read_history" => new("user", await history!.ReadPageAsync(), []),
                 "search_messages" when Option("scope") is { } scope && scope != ScopeName ||
-                    args.EnumerateObject().Any(p => p.Name is not ("query" or "scope" or "ids" or "from" or "through" or "author" or "offset")) =>
-                    new("user", "[message search unavailable]", []),
+                    args.EnumerateObject().Any(p => p.Name is not ("query" or "scope" or "ids" or "from" or "through" or "author" or "offset" or "mode" or "order" or "variant")) =>
+                    new("user", "[message search unavailable]", []) { Outcome = AuditCode.ScopeViolation },
                 "search_messages" => new("user", await history!.SearchMessagesAsync(Option("query"), Option("from"), Option("through"),
                     Option("author"), args.TryGetProperty("offset", out var offset) ? offset.GetInt32() : 0,
-                    args.TryGetProperty("ids", out _) ? Strings("ids") : null), []),
+                    args.TryGetProperty("ids", out _) ? Strings("ids") : null, Option("order"), Option("mode"), Option("variant")), []),
                 "attach_search_image" => await AttachSearchImageAsync(Option("file")),
                 "read_around" => new("user", await history!.ReadAroundAsync(Option("id")), []),
                 "read_messages" => new("user", await history!.ReadMessagesAsync(Strings("ids")), []),
@@ -347,21 +378,22 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
                 "inspect_video" => await videos!.RefineAsync(arguments, _budget),
                 "identify_music" => await videos!.IdentifyAsync(args.GetProperty("video").GetInt32(),
                     args.GetProperty("start").GetDouble(), _budget),
-                _ => new("user", "[file unavailable]", [])
+                _ => new("user", "[file unavailable]", []) { Outcome = AuditCode.SourceUnavailable }
             };
         }
         catch (Exception ex)
         {
             BotLogger.Warning("Чат: инструмент {Tool} недоступен ({ErrorType})", name, ex.GetType().Name);
-            result = new("user", "[tool failed or invalid arguments]", []);
+            result = new("user", "[tool failed or invalid arguments]", []) { Outcome = AuditCode.ToolFailed };
         }
 
         var prefix = automatic ? $"[automatic tool: {name}]\n" : "";
         var overhead = Encoding.UTF8.GetByteCount(prefix) + 64;
         var text = ChatInputBudget.LimitText(result.Text, _remaining - overhead);
         _remaining -= Encoding.UTF8.GetByteCount(text) + overhead;
-        result = result with { Text = text.Length < result.Text.Length ? text + "\n[truncated: context limit]" : text };
-        TrackOperation(name, result, text.Length < result.Text.Length);
+        var truncated = text.Length < result.Text.Length;
+        result = result with { Text = truncated ? text + "\n[truncated: context limit]" : text };
+        TrackOperation(name, result, truncated);
         _results.Add(automatic ? result with { Text = prefix + result.Text } : result);
         if (name is "search_images" or "inspect_images" or "open_video" or "inspect_video" or "identify_music")
         {

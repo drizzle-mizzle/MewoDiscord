@@ -1,3 +1,4 @@
+using MewoDiscord.Chat.Audit;
 using System.Text;
 using Discord;
 using MewoDiscord.Chat.Proxy;
@@ -27,7 +28,7 @@ internal sealed partial class ChannelHistory
     {
         if (!CanReadPeriod || _period is not { } period || clock == null)
         {
-            return "[period unavailable]";
+            return Result(AuditCode.Unavailable, "[period unavailable]");
         }
 
         _periodRead = true;
@@ -85,6 +86,7 @@ internal sealed partial class ChannelHistory
         }
 
         PeriodMessages = selected.Count;
+        Audit?.Record(AuditStage.HistoryRead, count: selected.Count, source: channelId);
         selected.Reverse();
         var range = $"{clock.Format(period.Start)} to {clock.Format(period.End)}";
         var coverage = selected.Count == 0 ? "none" : clock.Format(SnowflakeUtils.FromSnowflake(selected[0].Id));
