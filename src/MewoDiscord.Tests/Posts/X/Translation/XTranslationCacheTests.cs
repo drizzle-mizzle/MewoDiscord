@@ -361,6 +361,43 @@ public sealed class XTranslationCacheTests : IDisposable
         Assert.True(File.Exists(freshPath));
     }
 
+    [Fact]
+    public async Task X_БезВложенийDiscordЗагружаютсяТолькоОтправленныеФайлы()
+    {
+        var cache = new XTranslationMessageCache(_root, new FixedClock(_now));
+        var context = Context(1, media: [Photo(1), Photo(2), Photo(3)]) with
+        {
+            FileNames = ["2.jpg", "3.jpg"],
+            UploadedMedia = [Photo(2), Photo(3)],
+            UploadLimit = 5
+        };
+        var entry = cache.AddOrGet(context, _now);
+        using var files = new XTranslationFiles(entry);
+        var requests = new List<(string, ulong)>();
+        var originals = await XTranslationImages.DownloadOriginalAttachmentsAsync(entry, files, (url, budget) =>
+        {
+            requests.Add((url, budget));
+            return Task.FromResult<MediaDownload?>(new(new MemoryStream([1, 2]), 2));
+        });
+        Assert.Equal([(Photo(2).Url, 5UL), (Photo(3).Url, 3UL)], requests);
+        Assert.Equal(["x-original-1.jpg", "x-original-2.jpg"], originals!.Select(image => image.FileName));
+    }
+
+    [Fact]
+    public async Task X_НедоступноеВложениеНеТеряетПереводПодписи()
+    {
+        var cache = new XTranslationMessageCache(_root, new FixedClock(_now));
+        var entry = cache.AddOrGet(Context(1, "크리스마스 컨텐츠 추천", [Photo(1)]) with { FileNames = ["1.jpg"] }, _now);
+        var renderer = new XTranslationRenderer(cache);
+        await XTranslationHandler.ProcessReactionAsync(cache, entry, XTranslationKind.Text, new Emoji("🌐"), 7,
+            files => renderer.RenderCaptionAsync(entry, files, "Что посмотреть на Рождество"));
+        var proxy = (MessageProxy)(object)entry.Context.Message;
+        Assert.Contains("Что посмотреть на Рождество", Assert.Single(proxy.Replies).Description);
+        Assert.False(entry.IsTranslated);
+        Assert.False(entry.HasTranslation);
+        Assert.DoesNotContain("🔄", proxy.AddedReactions);
+    }
+
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
@@ -409,6 +446,7 @@ public sealed class XTranslationCacheTests : IDisposable
         public IReadOnlyCollection<IEmbed> Embeds { get; set; } = [];
 
         public List<string> AddedReactions { get; } = [];
+        public List<Embed> Replies { get; set; } = [];
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -425,8 +463,11 @@ public sealed class XTranslationCacheTests : IDisposable
                 case "get_Attachments":
                     return Array.Empty<IAttachment>();
                 case "get_Channel":
-                    return DispatchProxy.Create<IMessageChannel, MessageProxy>();
+                    var channel = DispatchProxy.Create<IMessageChannel, MessageProxy>();
+                    ((MessageProxy)(object)channel).Replies = Replies;
+                    return channel;
                 case nameof(IMessageChannel.SendMessageAsync):
+                    Replies.AddRange(args!.OfType<Embed>());
                     return Task.FromResult<IUserMessage?>(null);
             }
 

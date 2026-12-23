@@ -49,7 +49,8 @@ public static partial class PostMediaHandler
         PostStyle Style,
         string? ThumbnailUrl,
         bool IsContainer,
-        ulong UploadLimit = FallbackUploadLimit);
+        ulong UploadLimit = FallbackUploadLimit,
+        IReadOnlyList<SocialMedia>? UploadedMedia = null);
 
     public static void HandleInBackground(SocketUserMessage message, IReadOnlyList<PostRequest> requests, PostStyle style)
     {
@@ -150,6 +151,7 @@ public static partial class PostMediaHandler
     {
         var attachments = new List<FileAttachment>();
         var fileNames = new List<string>();
+        var uploadedMedia = new List<SocialMedia>();
         var oversized = new List<string>();
         string? thumbnailUrl = null;
 
@@ -177,6 +179,7 @@ public static partial class PostMediaHandler
                 var fileName = BuildFileName(media, style.Slug);
                 attachments.Add(new FileAttachment(download.Content, fileName));
                 fileNames.Add(fileName);
+                uploadedMedia.Add(media);
                 budget -= (ulong)download.SizeBytes;
             }
 
@@ -210,7 +213,7 @@ public static partial class PostMediaHandler
                 try
                 {
                     await style.OnSentAsync(new PostSentMessage(
-                        sent, post, request.Url, fileNames, oversized, style, thumbnailUrl, attachments.Count > 0, uploadLimit));
+                        sent, post, request.Url, fileNames, oversized, style, thumbnailUrl, attachments.Count > 0, uploadLimit, uploadedMedia));
                 }
                 catch (Exception ex)
                 {

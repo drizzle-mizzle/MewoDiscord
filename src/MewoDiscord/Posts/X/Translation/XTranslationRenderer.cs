@@ -1,11 +1,42 @@
 using Discord;
 
 using MewoDiscord.DiscordUi;
+using MewoDiscord.Infrastructure;
 
 namespace MewoDiscord.Posts.X.Translation;
 
 internal sealed class XTranslationRenderer(XTranslationMessageCache cache)
 {
+    internal async Task<XTranslationResult> RenderCaptionAsync(XTranslationMessage entry, XTranslationFiles files, string caption)
+    {
+        var context = entry.Context;
+        try
+        {
+            var result = await RenderAsync(entry, files, true, caption);
+            if (result is XTranslationResult.Success or XTranslationResult.Expired)
+            {
+                return result;
+            }
+
+            BotLogger.Warning("Перевод X {MessageId}: вложения недоступны ({Result})", context.Message.Id, result);
+        }
+        catch (Exception ex)
+        {
+            BotLogger.Warning("Перевод X {MessageId}: ошибка правки ({Type})", context.Message.Id, ex.GetType().Name);
+        }
+
+        if (!cache.IsCurrent(entry))
+        {
+            return XTranslationResult.Expired;
+        }
+
+        var embed = PostMediaHandler.BuildEmbed(entry.PostFor(true, caption), context.PostUrl, null, [],
+            context.Style, BotMessages.XTranslationTranslatedNote());
+        await context.Message.Channel.SendMessageAsync(embed: embed, allowedMentions: AllowedMentions.None,
+            messageReference: new MessageReference(context.Message.Id));
+        return XTranslationResult.CaptionReply;
+    }
+
     internal async Task<XTranslationResult> RenderAsync(
         XTranslationMessage entry,
         XTranslationFiles files,

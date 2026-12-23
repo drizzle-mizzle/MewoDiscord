@@ -173,32 +173,46 @@ internal static class XTranslationImages
 
     // При изменении карточки Discord заменяет все вложения, включая непереведённые.
     internal static async Task<IReadOnlyList<XTranslationImage>?> DownloadOriginalAttachmentsAsync(
-        XTranslationMessage entry, XTranslationFiles files)
+        XTranslationMessage entry, XTranslationFiles files, Func<string, ulong, Task<MediaDownload?>>? download = null)
     {
+        download ??= SocialMediaHttp.TryDownloadAsync;
         var result = new List<XTranslationImage>();
-        var uploadLimit = entry.Context.UploadLimit;
+        var context = entry.Context;
+        var remaining = context.UploadLimit;
+        var attachments = context.Message.Attachments.ToArray();
+        var sources = context.UploadedMedia;
 
-        foreach (var attachment in entry.Context.Message.Attachments)
+        for (var i = 0; i < context.FileNames.Count; i++)
         {
-            var download = await SocialMediaHttp.TryDownloadAsync(attachment.Url, uploadLimit);
+            var attachment = attachments.Length == context.FileNames.Count ? attachments[i] : null;
+            var media = attachment == null ? null : await download(attachment.Url, remaining);
+            var extension = Path.GetExtension(attachment?.Filename ?? context.FileNames[i]);
+            var mime = attachment?.ContentType;
+            if (media == null && sources?.Count == context.FileNames.Count)
+            {
+                media = await download(sources[i].Url, remaining);
+                extension = Path.GetExtension(context.FileNames[i]);
+                mime = null;
+            }
 
-            if (download == null || download.Content == null)
+            if (media?.Content == null)
             {
                 return null;
             }
 
-            using (download.Content)
+            using (media.Content)
             {
+                remaining -= (ulong)media.Content.Length;
                 result.Add(await files.SaveMediaAsync(
                     "original",
                     result.Count + 1,
-                    download.Content.ToArray(),
-                    attachment.ContentType ?? "application/octet-stream",
-                    Path.GetExtension(attachment.Filename)));
+                    media.Content.ToArray(),
+                    mime ?? "application/octet-stream",
+                    extension));
             }
         }
 
-        return result.Count == entry.Context.FileNames.Count ? result : null;
+        return result;
     }
 
     internal static async Task<IReadOnlyList<XTranslationImage>?> DownloadOriginalImagesAsync(

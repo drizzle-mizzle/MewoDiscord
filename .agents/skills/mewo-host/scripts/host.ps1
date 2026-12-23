@@ -106,6 +106,8 @@ function Get-MessageEvents {
     $dates = @($start.ToString('yyyyMMdd'),$stop.ToString('yyyyMMdd')) | Select-Object -Unique
     $events = 'HttpRequestException|WebSocketException|GatewayReconnectException|TaskCanceledException|TimeoutException|HTTP [0-9]{3}|Responses API|Chat Completions|proxy_[a-z_0-9]+|summarize_period|summarize_channels|нет результата|ошибка связи с прокси|истекло время ожидания прокси|промежуточная сводка|итоговая сводка'
     $events += '|RateLimitedException|HttpException|OperationCanceledException|сводка прервана при чтении страницы|прочитано [0-9]+|пропущена часть сводки|пропущено сообщение|[Rr]ate [Ll]imit|InvalidDataException'
+    $events += '|Не удалось перевести карточку X|Быстрый запрос|ArgumentException|InvalidOperationException|NullReferenceException|FileNotFoundException|IOException|JsonException|BadRequest|Unauthorized|Invalid Form Body'
+    $events += '|Ответ, символов [0-9]+, изображений [0-9]+|изображений [0-9]+|Не удалось скачать медиа|Перевод X|вложения недоступны|ошибка правки'
     $target = if ($MessageId) { "$MessageId" } else { 'NO_MESSAGE_ID' }
     $from = $start.ToString('yyyy-MM-dd HH:mm:ss')
     $to = $stop.ToString('yyyy-MM-dd HH:mm:ss')
@@ -115,7 +117,7 @@ function Get-MessageEvents {
 set -o pipefail
 docker compose exec -T mewo-bot sh -c 'test -r "$1" || { echo missing; exit; }; tail -n 50000 "$1"' sh /app/logs/bot-DATE.log |
 awk '/^missing$/{print; next}
-substr($0,1,19)>="FROM" && substr($0,1,19)<="UNTIL" && /TARGET|WRN|ERR|summarize_period|summarize_channels/ {
+substr($0,1,19)>="FROM" && substr($0,1,19)<="UNTIL" && /TARGET|WRN|ERR|summarize_period|summarize_channels|Быстрый запрос|Ответ, символов/ {
     tag=index($0,"TARGET") ? "id" : "nearby"
     stamp=substr($0,12,8)
     if(tag=="id") print stamp, tag, "TARGET"

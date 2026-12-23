@@ -17,6 +17,7 @@ internal enum XTranslationKind
 internal enum XTranslationResult
 {
     Success,
+    CaptionReply,
     NoText,
     TooBig,
     Failed,
@@ -192,6 +193,11 @@ public static class XTranslationHandler
                 await RemoveOwnReactionQuietlyAsync(message, emote);
             }
 
+            if (result == XTranslationResult.CaptionReply)
+            {
+                return;
+            }
+
             if (result == XTranslationResult.Success)
             {
                 if (entry.IsTranslated)
@@ -283,7 +289,9 @@ public static class XTranslationHandler
             return XTranslationResult.Failed;
         }
 
-        return await _renderer.RenderAsync(entry, files, true, caption, variants?.Originals, variants?.Translations);
+        return kind == XTranslationKind.Text && caption != null
+            ? await _renderer.RenderCaptionAsync(entry, files, caption)
+            : await _renderer.RenderAsync(entry, files, true, caption, variants?.Originals, variants?.Translations);
     }
 
     private static async Task<string?> TranslateCaptionAsync(string? caption)
