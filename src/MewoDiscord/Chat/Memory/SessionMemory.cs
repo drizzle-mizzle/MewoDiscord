@@ -7,7 +7,8 @@ namespace MewoDiscord.Chat.Memory;
 
 internal sealed record TurnTrace(DateTimeOffset At, string Kind, ulong[] Sources, ulong[] Channels,
     string? Brief = null, long EventId = 0, ImageSearchProgress? ImageSearch = null,
-    ImageTile[]? Tiles = null, PendingReport? PendingReport = null, Dictionary<ulong, ulong>? Origins = null);
+    ImageTile[]? Tiles = null, PendingReport? PendingReport = null, Dictionary<ulong, ulong>? Origins = null,
+    ulong? ReplyId = null, ulong? Requester = null);
 
 internal sealed record MemoryEvent(long Id, DateTimeOffset At, string Kind, string Text, ulong[] Sources,
     ulong[] Channels, bool Pinned = false, Dictionary<ulong, ulong>? Origins = null);
@@ -15,7 +16,8 @@ internal sealed record MemoryEvent(long Id, DateTimeOffset At, string Kind, stri
 internal sealed record Operation(long Id, DateTimeOffset At, string Tool, string Status, string Code,
     bool Retryable, int? Messages = null, int? Channels = null, bool? ReadAnyMessages = null,
     ulong? Owner = null, string? Scope = null, bool? PreviewShown = null, bool? Published = null,
-    string? OperationId = null, int? Searches = null, int? Windows = null, bool? Oldest = null, bool? More = null);
+    string? OperationId = null, int? Searches = null, int? Windows = null, bool? Oldest = null, bool? More = null,
+    string? Delivery = null);
 
 internal sealed record MemoryState(long Sequence, MemoryEvent[] Events, Operation[] Operations);
 
@@ -62,6 +64,24 @@ internal sealed partial class SessionMemory
         }
     }
 
+    internal void Update(long id, string? status = null, string? code = null, string? delivery = null)
+    {
+        lock (_operations)
+        {
+            var index = _operations.FindIndex(op => op.Id == id);
+            if (index >= 0)
+            {
+                var item = _operations[index];
+                _operations[index] = item with
+                {
+                    Status = status ?? item.Status,
+                    Code = code ?? item.Code,
+                    Delivery = delivery ?? item.Delivery
+                };
+            }
+        }
+    }
+
     internal TurnTrace Observe(TurnTrace trace, string user, string reply, ulong delivered)
     {
         var question = trace.Brief ?? user;
@@ -78,7 +98,7 @@ internal sealed partial class SessionMemory
             _events.RemoveAt(Math.Max(0, index));
         }
 
-        return trace with { EventId = item.Id };
+        return trace with { EventId = item.Id, ReplyId = delivered == 0 ? null : delivered };
     }
 
     internal IEnumerable<MemoryEvent> Search(string query, Func<ulong[], bool> visible)
@@ -93,7 +113,7 @@ internal sealed partial class SessionMemory
             .OrderByDescending(hit => hit.Score).ThenByDescending(hit => hit.Item.At).ThenByDescending(hit => hit.Item.Id).Select(hit => hit.Item);
     }
 
-    internal MemoryState Snapshot() => new(_sequence, [.. _events], [.. Operations.Where(item => item.Status != "pending")]);
+    internal MemoryState Snapshot() => new(_sequence, [.. _events], [.. Operations.Where(item => item.Status is not ("pending" or "staged" or "awaiting_confirmation"))]);
 
     internal void Restore(MemoryState? state)
     {

@@ -45,14 +45,15 @@ internal sealed class ReferenceImages(Func<string, string?> avatar,
                 return url;
             }
 
-            return history?.HasVisibleAuthor(id) == true && message.Channel is SocketGuildChannel channel &&
-                channel.Guild.GetUser(id) is { } member ? member.GetDisplayAvatarUrl(ImageFormat.Png, 512) : null;
+            return history?.CanUseMember(id) == true && message.Channel is SocketGuildChannel channel &&
+                channel.Guild.GetUser(id) is { } member ? member.GetDisplayAvatarUrl(ImageFormat.Png, 512) ?? member.GetDefaultAvatarUrl() : null;
         }
 
         return new(Resolve, AppConfig.ChatGptSettings.UseWebSearch ? (query, token) => FindWebPhotosAsync(query, token) : null);
     }
 
     internal bool CanGetAvatar { get; private set; } = true;
+    internal bool WebEnabled => search != null;
     internal bool CanSearch { get; private set; } = search != null;
 
     internal bool CanAttach => _loaded.Count > _attachments.Count;

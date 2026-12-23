@@ -16,28 +16,23 @@ internal sealed partial class ChatTools
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    private static readonly string[] _systemTools =
-    [
-        "get_capabilities", "get_environment", "get_help", "get_limits", "get_channel_info",
-        "get_recent_operations", "get_operation_status", "get_session_summary", "search_memory", "recall_event", "reopen_source"
-    ];
-
     private static readonly string[] _commands =
     [
         "Direct request with attached or quoted file: convert, trim, crop, resize, extract frame or audio",
         "Discord commands: /help, /chatgpt new, /chatgpt sessions",
-        "Admin interactions only: /purge, /say, /reinstall, /chatgpt-auth, /dossier",
+        "Admin interactions only: /purge, /say, /reinstall, /chatgpt-auth, /dossier (browse or delete only)",
         "Automatic previews: X, Telegram, YouTube. X translation via reaction"
     ];
 
     private readonly HashSet<ulong> _dependencies = [];
     private bool _requiresHistory;
     private readonly SessionMemory _memory = memory ?? new SessionMemory();
-    private readonly DateTimeOffset _time = requestedAt ?? DateTimeOffset.UtcNow;
+    private readonly DateTimeOffset _time = requestedAt ?? history?.Turn?.At ?? DateTimeOffset.UtcNow;
     private ChannelReports? _reports = history?.Reports;
     private ChannelReports? Directory => history?.Directory ?? _reports;
 
-    internal bool CanDeliver => (!_requiresHistory || history != null && history.CheckLocalAccess?.Invoke() != false) &&
+    internal bool CanDeliver => history?.CheckSession?.Invoke() != false &&
+        (!_requiresHistory || history != null && history.CheckLocalAccess?.Invoke() != false) &&
         Directory?.CanDeliver != false &&
         (_dependencies.Count == 0 || Directory != null && _dependencies.All(Directory.SnapshotAccess()));
 
@@ -62,6 +57,18 @@ internal sealed partial class ChatTools
         var searching = history?.DirectImageSearch == true;
         return [.. turns.Where(turn => turn.Trace == null || visible(turn.Trace.Channels))
             .Select(turn => searching && turn.Trace?.ImageSearch != null ? turn with { ImageDataUrls = [] } : turn)];
+    }
+
+    internal bool CanCarryGenerated(ChatGptSession session)
+    {
+        if (session.LastImage == null || Context == null || Remote || PrivateReview)
+        {
+            return false;
+        }
+
+        var source = session.History.LastOrDefault(t => t.Role == "assistant" && t.Trace?.Kind == "generated_image")?.Trace;
+        return source?.Requester is { } actor && Context.Accepts(actor, source.At, source.ReplyId ?? 0) &&
+            CanCarry(session.ImageChannels);
     }
 
     internal bool CanCarry(ulong[] channels)
@@ -103,131 +110,143 @@ internal sealed partial class ChatTools
         return hint;
     }
 
-    private async Task<ChatTurn> SystemAsync(string name, JsonElement args)
+    private static ChatTurn Result(object value) => Text(JsonSerializer.Serialize(value, _json));
+    private static ChatTurn Error(string code, string status = "error") =>
+        Result(new { status, code }) with { Outcome = Audit.AuditCode.InvalidArguments };
+
+    private string? CapabilityHint()
     {
-        static ChatTurn Result(object value) => new("user", JsonSerializer.Serialize(value, _json), []);
-        static ChatTurn Error(string code) => Result(new { status = "error", code });
-        string? Value(string key) => args.TryGetProperty(key, out var item) ? item.GetString() : null;
+        if (PrivateReview || _reports?.PreviewOnly == true)
+        {
+            return null;
+        }
+
+        return "[tool groups: " + string.Join(", ", Snapshot().GroupBy(row => row.Tool.Group)
+            .Select(group => group.Key.ToString().ToLowerInvariant() + (group.Any(row => row.Access.Enabled) ? "" : " (see get_help)"))) +
+            "; separate: Discord commands, file conversion, reactions]";
+    }
+
+    private ChatTurn Capabilities()
+    {
+        var tools = Snapshot().Select(row => (row.Tool.Name, row.Access)).ToArray();
+        return Result(new
+        {
+            supported = tools.Select(t => t.Name),
+            enabled = tools.Where(t => t.Access.Enabled).Select(t => t.Name),
+            blocked = tools.Where(t => !t.Access.Enabled).Select(t => new { tool = t.Name, t.Access.State, t.Access.Reason, t.Access.Next }),
+            channels = Directory?.Ready == true ? "available" : "unavailable",
+            period = history?.PeriodHint,
+            builtins = ProviderTools,
+            separateActions = _commands
+        });
+    }
+
+    private ChatTurn Help(string name)
+    {
+        if (!Registry.TryGetValue(name, out var tool))
+        {
+            return Error("unknown_tool");
+        }
+
+        var access = Status(tool);
+        return Result(new
+        {
+            tool = name,
+            tool.Description,
+            parameters = tool.Schema,
+            access.Enabled,
+            access.State,
+            access.Reason,
+            access.Next
+        });
+    }
+
+    // Совместимость с запросами старой версии. Группа открывает только список.
+    private ChatTurn SelectGroup(string? group)
+    {
+        if (group == "channels")
+        {
+            _reports ??= Directory;
+        }
+
+        return Capabilities();
+    }
+
+    private ChatTurn EnvironmentInfo() => Result(new
+    {
+        time = TimeHint,
+        guild = history?.GuildId.ToString(),
+        channel = history?.ChannelId.ToString(),
+        requester = history?.RequesterId.ToString(),
+        sessionEvents = _memory.Events.Count,
+        recentOperations = VisibleOperations().Length,
+        activeVideo = videos?.Current == null ? (int?)null : Active,
+        period = history?.PeriodHint
+    });
+
+    private ChatTurn Limits() => Result(new
+    {
+        callsLeft = MaxCalls - _calls,
+        toolBytesLeft = _remaining,
+        contextBytes = ChatInputBudget.TextLimit,
+        historyMessagesLeft = history?.Remaining ?? 0,
+        messageLookupsLeft = history?.Lookups ?? 0,
+        messageSearchesLeft = history?.SearchesLeft ?? 0,
+        searchWindowsLeft = history?.WindowsLeft ?? 0,
+        imageSearchMessages = ChannelHistory.ImageSearchLimit,
+        imageFilesLeft = history?.ImageSlots ?? 0,
+        sheetsLeft = history?.Sheets ?? 0,
+        reportMessages = Job.Remaining,
+        reportBatches = ReportJob.MaxParts,
+        reportChannels = ChannelReports.MaxChannels,
+        reportMinutes = ReportJob.TimeoutMinutes
+    });
+
+    private ChatTurn ChannelInfo(string? channelId)
+    {
+        if (channelId == null || channelId == history!.ChannelId.ToString() || channelId == $"<#{history!.ChannelId}>")
+        {
+            return Result(new { channel = history!.ChannelId.ToString(), current = true, canRead = true });
+        }
+
+        return Directory?.Info(channelId) is { } info
+            ? Result(new { channel = info.Id.ToString(), name = info.Name, canRead = true, canShare = true })
+            : Error("channel_unavailable");
+    }
+
+    private ChatTurn OperationStatus(JsonElement args)
+    {
         var id = args.TryGetProperty("id", out var number) ? number.GetInt64() : (long?)null;
-        switch (name)
+        var operation = VisibleOperations().LastOrDefault(item => id == null || item.Id == id);
+        return operation == null ? Error("operation_not_found") : Result(operation);
+    }
+
+    private ChatTurn SearchMemory(string? query)
+    {
+        var matches = _memory.Search(query ?? "", SnapshotAccess());
+        var events = query == null
+            ? matches.Where(e => e.Pinned || e.Kind == "episode").Take(4).Concat(matches).DistinctBy(e => e.Id).Take(6).ToArray()
+            : [.. matches.Take(6)];
+        foreach (var item in events)
         {
-            case "get_capabilities":
-                if (Value("group") == "channels")
-                {
-                    _reports ??= Directory;
-                }
-
-                return Result(new
-                {
-                    supported = ToolNames,
-                    enabled = Available(),
-                    channels = Directory?.Ready == true ? "available" : "unavailable",
-                    period = history?.PeriodHint,
-                    separateActions = _commands
-                });
-            case "get_environment":
-                return Result(new
-                {
-                    time = TimeHint,
-                    guild = history?.GuildId.ToString(),
-                    channel = history?.ChannelId.ToString(),
-                    requester = history?.RequesterId.ToString(),
-                    sessionEvents = _memory.Events.Count,
-                    recentOperations = VisibleOperations().Length,
-                    activeVideo = videos?.Current == null ? (int?)null : Active,
-                    period = history?.PeriodHint
-                });
-            case "get_help":
-                var tool = Value("tool") ?? "";
-                if (ToolHelp(tool) is not { } help)
-                {
-                    return Error("unknown_tool");
-                }
-
-                if (tool is "list_channels" or "read_channel" or "summarize_channels" or "channel_stats")
-                {
-                    _reports ??= Directory;
-                }
-
-                return Result(new
-                {
-                    tool,
-                    help.Description,
-                    parameters = JsonSerializer.Deserialize<JsonElement>(help.Schema),
-                    enabled = Available().Contains(tool)
-                });
-            case "get_limits":
-                return Result(new
-                {
-                    callsLeft = MaxCalls - _calls,
-                    toolBytesLeft = _remaining,
-                    contextBytes = ChatInputBudget.TextLimit,
-                    historyMessagesLeft = history?.Remaining ?? 0,
-                    messageLookupsLeft = history?.Lookups ?? 0,
-                    messageSearchesLeft = history?.SearchesLeft ?? 0,
-                    searchWindowsLeft = history?.WindowsLeft ?? 0,
-                    imageSearchMessages = ChannelHistory.ImageSearchLimit,
-                    imageFilesLeft = history?.ImageSlots ?? 0,
-                    sheetsLeft = history?.Sheets ?? 0,
-                    reportMessages = Job.Remaining,
-                    reportBatches = ReportJob.MaxParts,
-                    reportChannels = ChannelReports.MaxChannels,
-                    reportMinutes = ReportJob.TimeoutMinutes
-                });
-            case "get_channel_info":
-                if (history == null || history.CheckLocalAccess?.Invoke() == false)
-                {
-                    return Error("history_unavailable");
-                }
-
-                var channelId = Value("channel");
-                if (channelId == null || channelId == history.ChannelId.ToString() || channelId == $"<#{history.ChannelId}>")
-                {
-                    return Result(new { channel = history.ChannelId.ToString(), current = true, canRead = true });
-                }
-
-                _reports ??= Directory;
-                return _reports?.Info(channelId) is { } info
-                    ? Result(new { channel = info.Id.ToString(), name = info.Name, canRead = true, canShare = true })
-                    : Error("channel_unavailable");
-            case "get_recent_operations":
-                return Result(new { operations = VisibleOperations().Reverse() });
-            case "get_operation_status":
-                var operation = VisibleOperations().LastOrDefault(item => id == null || item.Id == id);
-                return operation == null ? Error("operation_not_found") : Result(operation);
+            _dependencies.UnionWith(item.Channels);
         }
 
-        if (history == null || history.CheckLocalAccess?.Invoke() == false)
+        return Result(new
         {
-            return Error("history_unavailable");
-        }
-
-        _requiresHistory = true;
-        if (name is "search_memory" or "get_session_summary")
-        {
-            var query = name == "search_memory" ? args.GetProperty("query").GetString() ?? "" : "";
-            var matches = _memory.Search(query, SnapshotAccess());
-            var events = name == "get_session_summary"
-                ? matches.Where(e => e.Pinned || e.Kind == "episode").Take(4).Concat(matches).DistinctBy(e => e.Id).Take(6).ToArray()
-                : [.. matches.Take(6)];
-            foreach (var item in events)
+            events = events.Select(item => new
             {
-                _dependencies.UnionWith(item.Channels);
-            }
+                item.Id,
+                item.At,
+                item.Kind,
+                item.Pinned,
+                excerpt = SessionMemory.Excerpt(item.Text, 640)
+            })
+        });
+    }
 
-            return Result(new
-            {
-                events = events.Select(item => new
-                {
-                    item.Id,
-                    item.At,
-                    item.Kind,
-                    item.Pinned,
-                    excerpt = SessionMemory.Excerpt(item.Text, 640)
-                })
-            });
-        }
-
+    private async Task<ChatTurn> ReadEventAsync(long id, string? message = null)
+    {
         var entry = _memory.Events.FirstOrDefault(e => e.Id == id);
         if (entry == null || !Visible(entry.Channels))
         {
@@ -235,7 +254,7 @@ internal sealed partial class ChatTools
         }
 
         _dependencies.UnionWith(entry.Channels);
-        if (name == "recall_event")
+        if (message == null)
         {
             return Result(new
             {
@@ -248,12 +267,12 @@ internal sealed partial class ChatTools
             });
         }
 
-        if (name == "reopen_source" && ulong.TryParse(Value("message"), out var source) &&
+        if (ulong.TryParse(message, out var source) &&
             entry.Sources.Contains(source))
         {
             var origin = entry.Origins?.GetValueOrDefault(source) ?? 0;
             if ((origin == 0 || entry.Channels.Contains(origin)) &&
-                await history.ReopenAsync(source, origin, verifiedSource: true) is { } refreshed)
+                await history!.ReopenAsync(source, origin, verifiedSource: true) is { } refreshed)
             {
                 return new("user", refreshed, []);
             }

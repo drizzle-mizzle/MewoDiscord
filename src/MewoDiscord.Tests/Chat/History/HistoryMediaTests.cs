@@ -125,6 +125,49 @@ public class HistoryMediaTests
     }
 
     [Fact]
+    public async Task СледующийВопросПроМузыкуОткрываетИсходныйРоликПоСсылкеЭтогоХода()
+    {
+        if (Environment.GetEnvironmentVariable("MEWO_TEST_FFMPEG") != "1")
+        {
+            return;
+        }
+
+        var clip = await SampleAsync("mp4");
+        var handler = new Handler(_ => clip);
+        using var http = new HttpClient(handler);
+        var media = new ChatMedia(13, [new(4, "https://cdn.discordapp.com/test.mp4", "clip.mp4", "video/mp4")], null, false);
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var id = Discord.SnowflakeUtils.ToSnowflake(now);
+            var input = new TurnContext(1, 2, "session", 7, id, null, TurnRoute.Direct, new(id, "А что там играло?", 1, 5));
+            var history = new ChannelHistory(1, 2, 1, id, 40, (_, _) => throw new InvalidOperationException(),
+                _ => throw new InvalidOperationException(), context: input);
+            var previous = history.PreviousVideo(new([new(13, 4, "clip.mp4", false)], Requester: 7, At: now.AddMinutes(-1)));
+            var videos = new VideoTurn(new(key => Task.FromResult<ChatMedia?>(key == 13 ? media : null)), previous, http,
+                new VideoCache(temp.FullName, 1024 * 1024), new MusicRecognizer(_ => throw new InvalidOperationException()));
+            var tools = new ChatTools(videos, history);
+            _ = tools.Hint;
+            var help = await tools.ExecuteAsync("get_help", """{"tool":"identify_music"}""");
+            using var json = JsonDocument.Parse(help.Text);
+            var key = json.RootElement.GetProperty("next").GetProperty("ref").GetString();
+            Assert.NotNull(key);
+            var view = await tools.ExecuteAsync("open_video", JsonSerializer.Serialize(new { file = key }));
+            Assert.Single(view.ImageDataUrls);
+            Assert.Contains("identify_music", tools.Available());
+            var result = await tools.ExecuteAsync("identify_music", """{"video":1,"start":0}""");
+            Assert.Contains("music match", result.Text);
+            Assert.DoesNotContain("identify_music", tools.Available());
+            Assert.Equal(1, handler.Downloads);
+        }
+        finally
+        {
+            temp.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task УточнениеМузыкиНеПовторяетОтправкуИНеСтираетПредыдущиеКадры()
     {
         if (Environment.GetEnvironmentVariable("MEWO_TEST_FFMPEG") != "1")

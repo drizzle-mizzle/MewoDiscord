@@ -9,7 +9,7 @@ internal enum AuditStage
     SearchCompleted, Request, ScopeResolved, AccessChecked, AccessRechecked, ToolStarted, ToolFinished, SearchPage,
     HistoryRead, SummaryStarted, SummaryCompleted, Attachment, ModelRequest, ReviewOffered,
     ReviewOpened, ReviewReady, ReviewApproved, ButtonRejected, PublicationStarted, PartDelivered,
-    Completed, Blocked, Failed, Cancelled, Expired, PartialDelivery, DeliveryUnknown, NoteClarification, NoteConfirmed
+    Completed, Blocked, Failed, Cancelled, Expired, PartialDelivery, DeliveryUnknown, NoteClarification, NoteConfirmed, NoteCompleted
 }
 
 internal enum AuditCode
@@ -19,7 +19,7 @@ internal enum AuditCode
     Failed, ReadFailed, DigestFailed, ModelUnavailable, DeliveryFailed, SizeLimit, Unavailable, InvalidArguments,
     Empty, Indexing, PartialCoverage, SourceUnavailable, HistoryExhausted, Limit, NoMatch, Match, NoFrames,
     ProxyConnection, ProxyTimeout, Unauthorized, ProcessingFailed, ChannelUnavailable, ToolFailed,
-    IntentDisabled, ProbeFailed, Disconnected, Incomplete, UnknownRole, AccessUnavailable, DeliveryUnknown, PartialDelivery, Expired
+    IntentDisabled, ProbeFailed, Disconnected, Incomplete, UnknownRole, AccessUnavailable, DeliveryUnknown, PartialDelivery, Expired, Staged, AwaitingConfirmation, Saved, NotAttempted
 }
 
 internal sealed record AuditEvent(DateTimeOffset At, string OperationId, ulong Request, ulong Guild, ulong Destination,

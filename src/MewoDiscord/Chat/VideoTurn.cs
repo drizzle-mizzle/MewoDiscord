@@ -17,6 +17,23 @@ internal sealed class VideoTurn(ChatMediaResolver resolver, VideoContext? previo
 
     internal VideoContext? Current { get; private set; } = previous;
 
+    internal VideoContext? CurrentWithOwner(ulong actor, ulong[] channels, DateTimeOffset at) =>
+        Current == null ? null : Current with { Requester = actor, At = at, Channels = channels };
+
+    internal async Task<ChatGptClient.ChatTurn> ReopenAsync(int number, ChatInputBudget budget)
+    {
+        if (!CanOpen || Current == null || number < 1 || number > Current.Sources.Length || _reopened)
+        {
+            return new("user", "[video unavailable]", []) { Outcome = AuditCode.SourceUnavailable };
+        }
+
+        _reopened = true;
+        List<ChatGptClient.InputFile> views = [];
+        await InspectAsync(number - 1, "", null, views, budget);
+        return ChatGptClient.PrepareUserTurn(_notes[^1], views);
+    }
+
+    private bool _reopened;
     internal bool SkippedFrames { get; private set; }
 
     internal bool? MusicFound { get; private set; }

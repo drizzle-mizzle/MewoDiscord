@@ -41,13 +41,12 @@ internal sealed partial class ChannelHistory
         if (clock == null || _period != null || _remaining == 0 || Reports?.Explicit == true ||
             RequesterId == 0 || QuotedId != null && QuotedId != anchor ||
             last is not { Role: "assistant", Trace: { Channels.Length: 0, PendingReport: { } report } trace } ||
-            RequesterId != report.Requester || !last.Text.Contains('?') || CheckLocalAccess?.Invoke() == false)
+            RequesterId != report.Requester || CheckLocalAccess?.Invoke() == false)
         {
             return;
         }
 
-        var elapsed = SnowflakeUtils.FromSnowflake(_current) - trace.At;
-        if (elapsed >= TimeSpan.Zero && elapsed <= TimeSpan.FromMinutes(10))
+        if (TurnContext.Recent(SnowflakeUtils.FromSnowflake(_current), trace.At) && (trace.ReplyId == null || trace.ReplyId == anchor))
         {
             FollowUp = report;
         }
@@ -171,11 +170,11 @@ internal sealed partial class ChannelHistory
                 throw new UnauthorizedAccessException();
             }
 
-            var count = Math.Min(DiscordConfig.MaxMessagesPerBatch, job.Remaining + 1);
+            var count = BatchSize(before, Math.Min(DiscordConfig.MaxMessagesPerBatch, job.Remaining + 1));
             IReadOnlyList<ChannelMessage> batch;
             try
             {
-                batch = await page(before, count).WaitAsync(token);
+                batch = await BatchAsync(before, count).WaitAsync(token);
             }
             catch (Exception ex) when (result.Count > 0 && !token.IsCancellationRequested &&
                 ex is not (UnauthorizedAccessException or Discord.Net.HttpException { HttpCode: System.Net.HttpStatusCode.Forbidden }))

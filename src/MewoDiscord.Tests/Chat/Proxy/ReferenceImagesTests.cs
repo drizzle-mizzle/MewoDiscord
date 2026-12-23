@@ -9,10 +9,54 @@ using static MewoDiscord.Chat.Proxy.ChatGptClient;
 namespace MewoDiscord.Tests.Chat.Proxy;
 
 [Trait("Category", "Offline")]
-public class ReferenceImagesTests
+public partial class ReferenceImagesTests
 {
     private static readonly byte[] _photo = [0xff, 0xd8, 0xff, 7];
     private static readonly byte[] _avatar = [137, 80, 78, 71, 13, 10, 26, 10];
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ПоказываетАватаркуУчастникаПредыдущегоВопроса(bool responses)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var id = Discord.SnowflakeUtils.ToSnowflake(now);
+        var input = new TurnContext(1, 2, "session", 7, id, null, TurnRoute.Direct, new(id, "Покажи его аватарку", 1, 5))
+        {
+            Member = new(7, 3, "notes", 5, now.AddMinutes(-1), [], [])
+        };
+        var current = true;
+        var history = new ChannelHistory(1, 2, 1, id, 40, (_, _) => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException(), context: input)
+        { CheckSession = () => current };
+        using var http = new HttpClient(new Handler(_ => new ByteArrayContent(_avatar)));
+        var refs = new ReferenceImages(user => user == "3" && history.CanUseMember(3)
+            ? "https://cdn.discordapp.com/avatar.png" : null, null, http);
+        var tools = new ChatTools(null, history, references: refs);
+        var turn = new ChatTurn("user", tools.Hint + "\n" + input.Query, []);
+        var body = responses ? BuildResponsesRequestJson("m", 100, [], turn) : BuildChatRequestJson("m", 100, [], turn);
+        var count = 0;
+        var result = await PostWithInspectionAsync(responses ? "/v1/responses" : "/v1/chat/completions", body, tools, json =>
+        {
+            if (count++ == 0)
+            {
+                var key = MyRegex().Match(json).Value;
+                Assert.NotEmpty(key);
+                return Task.FromResult(ToolContractTests.Call(responses, "get_avatar", JsonSerializer.Serialize(new { user = key, attach = true })));
+            }
+
+            Assert.Contains("queued for the Discord reply", json);
+            return Task.FromResult(new ProxyResponse("ok"));
+        });
+
+        Assert.Equal("ok", result.Body);
+        Assert.Equal(2, count);
+        Assert.Equal(_avatar, Assert.Single(tools.WithAttachments(new("вот", [])).Images).Content);
+        current = false;
+        Assert.Empty(tools.Available());
+        Assert.False(tools.CanSend);
+        Assert.Empty(tools.WithAttachments(new("вот", [])).Images);
+    }
 
     [Theory]
     [InlineData(true)]
@@ -267,4 +311,7 @@ public class ReferenceImagesTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = response(request.RequestUri!) });
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"member:\d+-[a-f0-9]{8}")]
+    private static partial System.Text.RegularExpressions.Regex MyRegex();
 }

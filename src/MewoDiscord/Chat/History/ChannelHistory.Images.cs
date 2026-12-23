@@ -15,7 +15,6 @@ internal sealed partial class ChannelHistory
 {
     internal const int ImageSearchLimit = 1000;
     private readonly Dictionary<string, SheetImage> _searchFiles = [];
-    private readonly bool _searchEnabled = limit > 0;
     private ImageSearchProgress? _previousSearch;
     private bool _directContinue;
     private bool _directRefinement;
@@ -25,8 +24,12 @@ internal sealed partial class ChannelHistory
 
     internal Func<string, ulong>? ResolveAuthor { get; init; }
 
-    internal bool CanSearchImages => !_searched && _searchEnabled && ImagePage != null && CanInspect &&
+    internal bool CanSearchImages => !_searched && _historyEnabled && ImagePage != null && CanInspect &&
         Reports?.Explicit != true;
+
+    internal bool AmbiguousSearch => PreviousSearch != null && _previousSearch?.Before > 0 && ContinueRegex().IsMatch(query);
+    internal bool HasImageCursor => _previousSearch?.Before > 0;
+    internal ImageSearchProgress? CursorToRemember => AmbiguousSearch ? _previousSearch : SearchProgress;
 
     internal bool DirectImageSearch => CanSearchImages && (_directContinue || _directRefinement);
 
@@ -50,6 +53,8 @@ internal sealed partial class ChannelHistory
 
         var previous = turns.LastOrDefault(turn => turn.Role == "assistant" && turn.Trace?.ImageSearch?.Requester == RequesterId);
         if (previous?.Trace is not { ImageSearch: { } progress } trace ||
+            clock != null && !TurnContext.Recent(SnowflakeUtils.FromSnowflake(_current), trace.At) ||
+            QuotedId != null && QuotedId != (trace.ReplyId ?? anchor) ||
             trace.Channels.Length > 0 && (Directory == null || !trace.Channels.All(Directory.SnapshotAccess())))
         {
             return;
@@ -62,6 +67,37 @@ internal sealed partial class ChannelHistory
             _directContinue = progress.Before > 0 && ContinueRegex().IsMatch(query);
         }
     }
+
+    internal VideoContext? PreviousVideo(VideoContext? previous) =>
+        previous is { Channels: null or { Length: 0 } } && context?.Accepts(previous.Requester, previous.At, previous.Reply) == true &&
+        CanUseSources && Reports?.Explicit != true ? previous : null;
+
+    internal IEnumerable<ulong> MemberCandidates()
+    {
+        if (Caller?.Mentions is { Length: > 0 } ids)
+        {
+            return ids;
+        }
+
+        if (context?.Replay?.Mentions is { Length: > 0 } previous)
+        {
+            return previous;
+        }
+
+        if (QuotedId is { } quote && _messages.GetValueOrDefault(quote) is { Self: false, AuthorId: > 0 } item)
+        {
+            if (item.AuthorId == RequesterId && item.RequestText != null && Caller?.MentionsIn(item.RequestText) is { Length: > 0 } subjects)
+            {
+                return subjects;
+            }
+
+            return [item.AuthorId];
+        }
+
+        return context?.Member is { User: > 0 } focus ? [focus.User] : [];
+    }
+
+    internal bool CanUseMember(ulong id) => id != 0 && CanUseSources && (MemberCandidates().Contains(id) || HasVisibleAuthor(id));
 
     internal bool HasVisibleAuthor(ulong id) => id != 0 && CheckLocalAccess?.Invoke() != false &&
         (_messages.Values.Any(message => message?.AuthorId == id) || _searchFiles.Values.Any(file => file.AuthorId == id));
@@ -145,7 +181,7 @@ internal sealed partial class ChannelHistory
                 break;
             }
 
-            var count = Math.Min(DiscordConfig.MaxMessagesPerBatch, ImageSearchLimit - scanned);
+            var count = BatchSize(before, Math.Min(DiscordConfig.MaxMessagesPerBatch, ImageSearchLimit - scanned));
             IReadOnlyList<ChatMedia> batch;
             try
             {
@@ -154,7 +190,9 @@ internal sealed partial class ChannelHistory
                     return new("user", "[image search unavailable]", []) { Outcome = AuditCode.Unavailable };
                 }
 
-                batch = await ImagePage!(before, count).WaitAsync(timeout.Token);
+                batch = before == _current && FirstPage != null
+                    ? [.. (await BatchAsync(before, count)).Select(m => m.Media with { AuthorId = m.AuthorId })]
+                    : await ImagePage!(before, count).WaitAsync(timeout.Token);
             }
             catch (Exception ex)
             {

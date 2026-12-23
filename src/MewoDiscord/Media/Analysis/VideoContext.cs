@@ -16,4 +16,5 @@ internal record VideoSource(
     double Duration = 0, int Width = 0, int Height = 0,
     VideoWindow? Last = null, VideoWindow? AudioRange = null, AudioAnalysis? Audio = null);
 
-internal record VideoContext(VideoSource[] Sources, int Active = 0);
+internal record VideoContext(VideoSource[] Sources, int Active = 0, ulong Requester = 0, DateTimeOffset At = default,
+    ulong Reply = 0, ulong[]? Channels = null);

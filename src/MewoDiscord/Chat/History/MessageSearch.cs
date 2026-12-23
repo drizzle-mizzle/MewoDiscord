@@ -10,14 +10,14 @@ internal sealed partial record MessageSearch(ulong Requester, DateTimeOffset At,
     internal IEnumerable<MessageSearch> Variants => new[] { this }.Concat(Alternatives ?? []);
 
     internal static MessageSearch? Recent(MessageSearch? last, ulong requester, DateTimeOffset at) =>
-        last != null && last.Requester == requester && at >= last.At && at - last.At <= TimeSpan.FromMinutes(10) ? last : null;
+        last != null && last.Requester == requester && TurnContext.Recent(at, last.At) ? last : null;
 
     internal MessageSearch Restart(ChannelSelection scope) => new(Requester, At, Query, Period, Author, scope, 0, Dependencies, Oldest: Oldest);
 
     internal static MessageSearch? Continuation(MessageSearch? last, ulong requester, DateTimeOffset at, ulong? reply,
         ulong anchor, string text, ChannelSelection selection)
     {
-        if (last == null || last.Requester != requester || at < last.At || at - last.At > TimeSpan.FromMinutes(10) ||
+        if (last == null || Recent(last, requester, at) == null ||
             reply != null && reply != anchor || ChannelReports.WantsSummary(text) || ChannelReports.IsPreview(text))
         {
             return null;

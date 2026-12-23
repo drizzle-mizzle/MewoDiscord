@@ -5,6 +5,11 @@ namespace MewoDiscord.Chat.History;
 
 internal sealed partial record ReportRetry(PendingReport Original, bool Repeat)
 {
+    internal static bool SamePeriod(string text) => SamePeriodRegex().IsMatch(text);
+
+    [GeneratedRegex(@"\b(?:(?:тот|этот)\s+же\s+(?:период|срок|промежуток)|те\s+же\s+(?:дни|даты|месяцы)|same\s+(?:period|dates))\b", RegexOptions.IgnoreCase)]
+    private static partial Regex SamePeriodRegex();
+
     internal static bool IsRepeat(string text, ulong botId) =>
         RepeatRegex().IsMatch(ChatGptSessionHandler.StripBotMention(text, botId));
 

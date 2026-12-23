@@ -19,9 +19,11 @@ internal sealed partial class ChannelHistory
 
     internal List<ImageTile> Tiles { get; } = [];
 
+    internal ImageTile[] LastTiles { get; private set; } = [];
+
     private void RestoreTiles(IReadOnlyList<ChatTurn> turns)
     {
-        if (!_searchEnabled || CheckLocalAccess?.Invoke() == false)
+        if (!_historyEnabled || CheckLocalAccess?.Invoke() == false)
         {
             return;
         }
@@ -30,6 +32,7 @@ internal sealed partial class ChannelHistory
         foreach (var turn in turns.TakeLast(MaxHistoryTurns))
         {
             if (turn is not { Role: "assistant", Trace: { Tiles: { Length: <= 12 } tiles } trace } ||
+                context != null && (trace.Requester == null || !context.Accepts(trace.Requester.Value, trace.At, trace.ReplyId ?? 0)) ||
                 trace.Channels.Length > 0 && (visible == null || !trace.Channels.All(visible)))
             {
                 continue;
@@ -39,11 +42,13 @@ internal sealed partial class ChannelHistory
             {
                 if (tile is { Label.Length: 3 or 4, FileId: > 0, MessageId: > 0, Number: >= 1 and <= 10 } &&
                     tile.MessageId < _current && (tile.ChannelId == 0 || tile.ChannelId == channelId ||
-                        trace.Channels.Contains(tile.ChannelId)))
+                        trace.Channels.Contains(tile.ChannelId) && Reports?.Explicit == true && Reports.Selection.Includes(tile.ChannelId)))
                 {
                     _labels[tile.Label] = tile;
                 }
             }
+
+            LastTiles = [.. tiles.Where(tile => tile != null && _labels.GetValueOrDefault(tile.Label) == tile)];
         }
     }
 

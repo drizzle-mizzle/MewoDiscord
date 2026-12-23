@@ -9,46 +9,48 @@ namespace MewoDiscord.Chat.Records;
 
 public class NoteButton : InteractionModuleBase<SocketInteractionContext>
 {
-    private static readonly PublicationQueue<NoteDraft> _queue = new(TimeProvider.System);
+    private static readonly PublicationQueue<NoteWork> _queue = new(TimeProvider.System);
     private static readonly Timer _cleanup = new(_ => _queue.Sweep(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
 
-    internal static async Task<string?> FinishAsync(SocketGuild guild, DiscordSocketRestClient rest, ISocketMessageChannel channel,
-        NoteDraft draft, CancellationToken token, NoteDraft? original = null)
+    internal static async Task<NoteReceipt> FinishAsync(SocketGuild guild, DiscordSocketRestClient rest, ISocketMessageChannel channel,
+        NoteWork work, NoteDraft draft, CancellationToken token, NoteDraft? approval = null)
     {
         if (GuildMemory.Current?.Members is not { } records)
         {
-            return BotMessages.NoteFailed();
+            return NoteReceipt.Failed();
         }
 
         try
         {
-            if (original != null && !await original.VerifyAsync(guild, rest, records, token) ||
+            if (approval != null && !await approval.VerifyAsync(guild, rest, records, token) ||
                 !await draft.VerifyAsync(guild, rest, records, token))
             {
-                return BotMessages.NoteFailed();
+                return NoteReceipt.Failed();
             }
 
-            if (draft.Dependencies.Length == 0 || await draft.VerifyAsync(guild, rest, records, token, true))
+            if (!draft.RequirePreview && (draft.Dependencies.Length == 0 || await draft.VerifyAsync(guild, rest, records, token, true)))
             {
-                return !token.IsCancellationRequested && draft.Save(records) ? draft.Receipt : BotMessages.NoteFailed();
+                return token.IsCancellationRequested ? NoteReceipt.Failed("cancelled") : NoteReceipt.Save(draft, records);
             }
 
-            var ticket = _queue.Offer(new(guild.Id, channel.Id, draft.Request, draft.Actor, false), draft);
+            var ticket = _queue.Offer(new(guild.Id, channel.Id, draft.Request, draft.Actor, false), work,
+                expired: () => work.Record(NoteReceipt.Failed("expired")));
             if (ticket == null)
             {
-                return BotMessages.NoteFailed();
+                return NoteReceipt.Failed();
             }
 
             var offer = await channel.SendMessageAsync(BotMessages.NotePending(), messageReference: new MessageReference(draft.Request),
                 allowedMentions: AllowedMentions.None, components: new ComponentBuilder()
                     .WithButton(BotMessages.NoteCheck(), "note:open:" + ticket.Key).Build());
             ticket.Message = offer.Id;
-            return null;
+            work.Delivery("delivered");
+            return NoteReceipt.Pending();
         }
         catch (Exception ex)
         {
             BotLogger.Warning("Не удалось проверить заметку ({Type})", ex.GetType().Name);
-            return BotMessages.NoteFailed();
+            return NoteReceipt.Failed();
         }
     }
 
@@ -72,13 +74,14 @@ public class NoteButton : InteractionModuleBase<SocketInteractionContext>
         var result = BotMessages.DossierUnavailable();
         if (ticket != null)
         {
-            var draft = ticket.Request;
+            var draft = ticket.Request.Draft!;
+            var receipt = NoteReceipt.Failed();
             var opened = false;
             try
             {
                 if (action == "cancel")
                 {
-                    result = BotMessages.NoteCancelled();
+                    receipt = new("failed", "cancelled", BotMessages.NoteCancelled());
                 }
                 else if (draft.Actor == user && await draft.VerifyAsync(guild, Context.Client.Rest, records, job.Token))
                 {
@@ -100,9 +103,9 @@ public class NoteButton : InteractionModuleBase<SocketInteractionContext>
                             return;
                         }
                     }
-                    else
+                    else if (!job.Token.IsCancellationRequested)
                     {
-                        result = draft.Save(records) ? draft.Receipt : BotMessages.NoteFailed();
+                        receipt = NoteReceipt.Save(draft, records);
                     }
                 }
             }
@@ -115,16 +118,35 @@ public class NoteButton : InteractionModuleBase<SocketInteractionContext>
             {
                 if (!opened)
                 {
+                    ticket.Request.Record(receipt);
+                    result = receipt.Message!;
                     _queue.Close(ticket);
                 }
             }
         }
 
-        await component.ModifyOriginalResponseAsync(m =>
+        try
         {
-            m.Content = result;
-            m.AllowedMentions = AllowedMentions.None;
-            m.Components = new ComponentBuilder().Build();
-        });
+            await component.ModifyOriginalResponseAsync(m =>
+            {
+                m.Content = result;
+                m.AllowedMentions = AllowedMentions.None;
+                m.Components = new ComponentBuilder().Build();
+            });
+            ticket?.Request.Delivery("delivered");
+        }
+        catch
+        {
+            ticket?.Request.Delivery("delivery_unknown");
+            throw;
+        }
+        finally
+        {
+            if (ticket?.Request.Draft is { } saved && ChatGptSessionStore.FindLastActive(channel) is { } active &&
+                active.Id == saved.Session)
+            {
+                ChatGptSessionStore.SaveMemory(active);
+            }
+        }
     }
 }

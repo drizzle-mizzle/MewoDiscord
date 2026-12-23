@@ -32,6 +32,11 @@ public static class BotMessages
     public static string NoteSaved() => Format(nameof(NoteSaved));
     public static string NoteClarify(string member, string text) => Format(nameof(NoteClarify), ("{member}", member), ("{text}", text));
     public static string NoteFailed() => Format(nameof(NoteFailed));
+    public static string NoteMissingMember() => Format(nameof(NoteMissingMember));
+    public static string NoteMissingText() => Format(nameof(NoteMissingText));
+    public static string NoteNotAttempted() => Format(nameof(NoteNotAttempted));
+    public static string NoteWriterDenied() => Format(nameof(NoteWriterDenied));
+    public static string SearchWhich() => Format(nameof(SearchWhich));
     public static string NotePending() => Format(nameof(NotePending));
 
     public static string VoiceSessionDuration(string timer) =>

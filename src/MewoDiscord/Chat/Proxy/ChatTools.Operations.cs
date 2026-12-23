@@ -34,15 +34,35 @@ internal sealed partial class ChatTools
         }
     }
 
+    internal bool NoteAttempted { get; private set; }
+
+    internal void MissingNote()
+    {
+        _memory.Record(_time, "add_member_note", "not_attempted", TransportUnsupported ? "transport_unsupported" : "needs_input",
+            owner: history?.RequesterId, operationId: Job.Audit?.Id);
+        Job.Audit?.Record(AuditStage.ToolFinished, AuditCode.NotAttempted, "add_member_note");
+    }
+
     internal void RecordResponseFailure(ChatReply reply) =>
         _memory.Record(_time, "chat_response", "error", reply.Unauthorized ? "unauthorized" : reply.Failure?.Code ?? "model_unavailable",
             !reply.Unauthorized, owner: OperationOwner, scope: ScopeName, operationId: Job.Audit?.Id);
 
     private void TrackOperation(string name, ChatTurn result, bool truncated)
     {
-        if (_systemTools.Contains(name))
+        if (!Registry[name].Recorded)
         {
             return;
+        }
+
+        if (name == "add_member_note")
+        {
+            NoteAttempted = true;
+            if (history?.Notes is { Draft: not null } work)
+            {
+                work.Track(_memory, _time, Job.Audit?.Id);
+                Job.Audit?.Record(AuditStage.ToolFinished, AuditCode.Staged, name);
+                return;
+            }
         }
 
         if (Job.Started)
@@ -96,6 +116,16 @@ internal sealed partial class ChatTools
             AuditCode.PartialCoverage or AuditCode.NoFrames => "partial",
             _ => "error"
         };
+        if (name == "add_member_note")
+        {
+            state = "failed";
+            outcome = outcome == AuditCode.Ok ? AuditCode.SourceUnavailable : outcome;
+        }
+        else if (name == "ensure_member_record" && history?.Members?.Ensured == true && outcome == AuditCode.Ok)
+        {
+            state = "saved";
+        }
+
         Job.Audit?.Record(AuditStage.ToolFinished, outcome, name);
         _memory.Record(_time, name, state, AuditEvent.Name(outcome), outcome is AuditCode.ToolFailed or AuditCode.Indexing,
             owner: name is "search_messages" or "read_around" or "add_member_note" or "read_first_message" or "read_member_source" or "ensure_member_record" or "get_member_info"
@@ -112,6 +142,11 @@ internal sealed partial class ChatTools
     {
         var channels = SourceChannels;
         var sources = new List<ulong> { requestId };
+        if (Context?.Caller is { MentionId: not null } caller)
+        {
+            sources.Add(caller.Id);
+        }
+
         if (history?.QuotedId is { } quoted && history.ReadSources.Any(item => item.Id == quoted))
         {
             sources.Add(quoted);
@@ -145,8 +180,8 @@ internal sealed partial class ChatTools
 
         var saved = sources.Distinct().Take(SessionMemory.MaxSources).ToArray();
         var trace = new TurnTrace(_time, kind, saved, channels, brief, Origins: history?.Origins(saved),
-            ImageSearch: history?.SearchProgress, Tiles: history?.Tiles.Count > 0 ? [.. history.Tiles] : null,
-            PendingReport: !Job.Started && kind == "conversation" ? history?.PendingSummary : null);
+            ImageSearch: history?.CursorToRemember, Tiles: history?.Tiles.Count > 0 ? [.. history.Tiles] : null,
+            PendingReport: history?.PendingSummary ?? history?.FollowUp, Requester: Context?.Actor ?? history?.RequesterId);
         return turn with { Trace = trace };
     }
 

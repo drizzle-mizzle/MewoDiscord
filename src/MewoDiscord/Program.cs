@@ -93,6 +93,7 @@ internal class Program
 
         Log.Information("Запуск бота...");
 
+        _ = Chat.Proxy.ChatTools.Registry;
         if (string.IsNullOrEmpty(AppConfig.BotToken))
         {
             Log.Error("Токен бота не найден в config.ini! Установите BotToken в файле конфигурации.");

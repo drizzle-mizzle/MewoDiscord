@@ -69,7 +69,8 @@ public class SystemToolsTests
         var help = await tools.ExecuteAsync("get_help", """{"tool":"read_channel"}""");
         Assert.Contains("parameters", help.Text);
         Assert.Contains("required", help.Text);
-        Assert.Contains("read_channel", tools.Available());
+        Assert.Contains("select_group", help.Text);
+        Assert.DoesNotContain("read_channel", tools.Available());
         Assert.Contains("unknown_tool", (await tools.ExecuteAsync("get_help", """{"tool":"fake"}""")).Text);
         var env = await tools.ExecuteAsync("get_environment", "{}");
         Assert.Contains("1970-01-01", env.Text);

@@ -13,7 +13,37 @@ using Ticket = MewoDiscord.Chat.PublicationQueue<MewoDiscord.Chat.PublicationReq
 namespace MewoDiscord.Chat;
 
 internal sealed record PublicationRequest(SocketUserMessage Message, DiscordSocketRestClient Rest,
-    ChatGptSessionStore.SessionEntry Entry, ReportRetry? Retry, ChannelSelection Selection, MessageSearch? Previous);
+    ChatGptSessionStore.SessionEntry Entry, ReportRetry? Retry, ChannelSelection Selection, MessageSearch? Previous, TurnContext? Turn)
+{
+    internal async Task<bool> UnchangedAsync(CancellationToken token)
+    {
+        if (Turn == null || Turn.Session != Entry.Id || Turn.Channel != Message.Channel.Id ||
+            Turn.Actor != Message.Author.Id || Turn.Trigger != Message.Id)
+        {
+            return false;
+        }
+
+        var options = ChannelHistory.HistoryOptions(token);
+        if (await Rest.GetChannelAsync(Turn.Channel, options) is not RestGuildChannel channel ||
+            channel.GuildId != Turn.Guild || channel.Id != Turn.Channel || channel is not IRestMessageChannel source)
+        {
+            return false;
+        }
+
+        async Task<bool> MatchesAsync(ulong id, string text, bool original = false)
+        {
+            var item = await source.GetMessageAsync(id, options);
+            return item?.Id == id && item.Channel.Id == Turn.Channel && item.Author.Id == Turn.Actor && item.Content == text &&
+                (!original || CallerRequest.IsOriginal(item, Turn.Actor));
+        }
+
+        var caller = Turn.Caller;
+        return await MatchesAsync(caller.Id, caller.Original, caller.MentionId != null) &&
+            (caller.MentionId == null || await MatchesAsync(Turn.Trigger, Message.Content, true)) &&
+            (Turn.Replay == null || await MatchesAsync(Turn.Replay.Id, Turn.Replay.Original)) &&
+            (Retry is not { Repeat: true } || Turn.Quote is { } quote && await MatchesAsync(quote, Retry.Original.Question));
+    }
+}
 
 public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
 {
@@ -27,7 +57,7 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
         var denied = reports.Route != AccessRoute.Preview;
         var id = new PublicationId(entry.GuildId, entry.ChannelId, message.Id, message.Author.Id, denied);
         var audit = history.Audit;
-        var item = _queue.Offer(id, new(message, rest, entry, retry, reports.Selection, history.PreviousSearch),
+        var item = _queue.Offer(id, new(message, rest, entry, retry, reports.Selection, history.PreviousSearch, history.Turn),
             audit, () => EndReview(audit, entry, AuditStage.Expired, AuditCode.Expired));
         if (item == null)
         {
@@ -140,7 +170,7 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
         try
         {
             var history = await ChannelHistory.CreateAsync(request.Message, guild, request.Rest, request.Entry,
-                request.Retry, job.Token, user, request.Selection, request.Previous);
+                request.Retry, job.Token, user, request.Selection, request.Previous, review: request.Turn);
             if (history?.Reports is not { Reviewing: true, Permissions: { } access } reports)
             {
                 return;
@@ -148,7 +178,8 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
 
             history.Audit = audit;
             item.Access = access;
-            if (!Current(item) || !await access.VerifyAsync(request.Rest, request.Selection.Ids, job.Token) || !Current(item))
+            if (!Current(item) || !await request.UnchangedAsync(job.Token) ||
+                !await access.VerifyAsync(request.Rest, request.Selection.Ids, job.Token) || !Current(item))
             {
                 return;
             }
@@ -335,7 +366,8 @@ public class PublicationButton : InteractionModuleBase<SocketInteractionContext>
         {
             await entry.Lock.WaitAsync(token);
             locked = true;
-            if (!Current(item) || !await item.Access!.VerifyAsync(request.Rest, request.Selection.Ids, token))
+            if (!Current(item) || !await request.UnchangedAsync(token) ||
+                !await item.Access!.VerifyAsync(request.Rest, request.Selection.Ids, token) || !Current(item))
             {
                 return;
             }

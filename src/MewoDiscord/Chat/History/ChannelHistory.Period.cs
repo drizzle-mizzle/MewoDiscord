@@ -11,10 +11,12 @@ internal sealed partial class ChannelHistory
     private const int MinExcerptBytes = 80;
     private const int HeaderBytes = 512;
 
-    private readonly HistoryPeriod? _period = repeat?.Period ?? clock?.Parse(query);
+    private readonly HistoryPeriod? _explicitPeriod = repeat?.Period ?? (context?.Replay == null ? clock?.Parse(query) : null);
+    private HistoryPeriod? _period => _explicitPeriod ?? context?.SelectedPeriod;
     private bool _periodRead;
 
-    internal bool CanReadPeriod => !_periodRead && _period != null && _remaining > 0;
+    internal bool CanSummarize => !_periodRead && _period != null && _historyEnabled;
+    internal bool CanReadPeriod => CanSummarize && _remaining > 0;
 
     internal string? PeriodHint => _period is { } period
         ? $"[requested period: {clock!.Format(period.Start)} to {clock.Format(period.End)}, end exclusive]"
@@ -41,11 +43,11 @@ internal sealed partial class ChannelHistory
         // Один лишний элемент отличает точное совпадение с лимитом от неполной выборки.
         while (before > lower)
         {
-            var count = Math.Min(DiscordConfig.MaxMessagesPerBatch, _remaining + 1);
+            var count = BatchSize(before, Math.Min(DiscordConfig.MaxMessagesPerBatch, _remaining + 1));
             IReadOnlyList<ChannelMessage> batch;
             try
             {
-                batch = await page(before, count);
+                batch = await BatchAsync(before, count);
             }
             catch (Exception ex) when (selected.Count > 0)
             {

@@ -15,13 +15,14 @@ internal sealed partial class ChannelHistory(
     Func<ulong, int, Task<IReadOnlyList<ChannelMessage>>> page,
     Func<ulong, Task<ChannelMessage?>> message,
     ChannelActivity[]? activity = null, HttpClient? client = null, ChannelClock? clock = null, string query = "",
-    PendingReport? repeat = null)
+    PendingReport? repeat = null, TurnContext? context = null)
 {
     internal const int PageSize = 20;
     private readonly Dictionary<ulong, ChannelMessage?> _messages = [];
     private readonly VideoDownloadBudget _downloads = new(MaxInputFileBytes);
     private readonly ulong _current = current;
     private ulong _before = current;
+    private readonly bool _historyEnabled = limit > 0;
     private int _remaining = limit;
     private bool _end;
     private int _lookups = 10;
@@ -29,6 +30,20 @@ internal sealed partial class ChannelHistory(
     private int _sheets = 2;
 
     internal ChannelReports? Reports { get; init; }
+    internal TurnContext? Turn => context;
+    internal CallerRequest? Caller { get; init; } = context is { Route: not TurnRoute.Review } ? context.Caller : null;
+    internal ChannelMessage[]? FirstPage { get; init; }
+    internal int FirstPageSize { get; init; }
+    internal bool FirstPageFailed { get; init; }
+
+    private int BatchSize(ulong before, int count) =>
+        before == _current && FirstPageSize > 0 ? Math.Min(count, FirstPageSize) : count;
+
+    private Task<IReadOnlyList<ChannelMessage>> BatchAsync(ulong before, int count) =>
+        before != _current || FirstPage == null ? page(before, count) :
+        FirstPageFailed ? Task.FromException<IReadOnlyList<ChannelMessage>>(new IOException()) :
+        Task.FromResult<IReadOnlyList<ChannelMessage>>(FirstPage);
+    internal Records.NoteWork? Notes { get; set; }
     internal Records.MemberTools? Members { get; set; }
     internal OperationContext? Audit { get; set; }
     internal AuditCode Outcome { get; set; }
@@ -40,10 +55,11 @@ internal sealed partial class ChannelHistory(
     }
 
     internal ChannelReports? Directory { get; init; }
+    internal Func<bool>? CheckSession { get; init; }
     internal Func<ulong[], bool, Task<bool>>? VerifyChannels { get; init; }
     internal Func<ulong, ulong, Task<ChannelMessage?>>? FetchSource { get; init; }
     internal bool Reviewing => Reports?.Reviewing == true;
-    internal bool CanUseSources => CheckLocalAccess?.Invoke() != false && Reports?.CanDeliver != false;
+    internal bool CanUseSources => CheckSession?.Invoke() != false && CheckLocalAccess?.Invoke() != false && Reports?.CanDeliver != false;
     internal HashSet<ulong> Sources { get; } = [];
     internal ulong? QuotedId { get; init; }
     internal ulong GuildId => guildId;
@@ -78,7 +94,8 @@ internal sealed partial class ChannelHistory(
 
     internal static async Task<ChannelHistory?> CreateAsync(SocketUserMessage request, SocketGuild guild,
         DiscordSocketRestClient rest, ChatGptSessionStore.SessionEntry session, ReportRetry? retry, CancellationToken reportToken,
-        SocketGuildUser? reviewer = null, ChannelSelection? requested = null, MessageSearch? previous = null)
+        SocketGuildUser? reviewer = null, ChannelSelection? requested = null, MessageSearch? previous = null,
+        TurnRoute route = TurnRoute.Direct, TurnContext? review = null, CallerRequest? replay = null)
     {
         var count = AppConfig.ChatGptSettings.ChannelHistoryLimit;
         var id = request.Channel.Id;
@@ -94,16 +111,61 @@ internal sealed partial class ChannelHistory(
             return null;
         }
 
+        var active = ChatGptSessionStore.FindLastActive(id);
         var cached = request.Channel.GetCachedMessages(request.Id, Direction.Before, 100);
         var recent = cached.Where(item => item.Id > session.LastMessageId && item.Id < request.Id)
             .Select(item => new ChannelActivity(item.Id, item.Author.Id, ChatMedia.Read(item).Files.Count))
             .Concat(session.Activity.Since(session.LastMessageId)).DistinctBy(item => item.Message).ToArray();
         var clock = ChannelClock.At(request.Timestamp);
         var repeat = retry is { Repeat: true } ? retry.Original : null;
-        var query = repeat?.Question ?? request.Content;
+        var quote = request.Reference?.MessageId.IsSpecified == true ? request.Reference.MessageId.Value : (ulong?)null;
+        var turn = review == null ? new TurnContext(guild.Id, id, session.Id, request.Author.Id, request.Id, quote, route,
+            new(request.Id, request.Content, guild.CurrentUser.Id, session.LastMessageId))
+        { AuthorCanInstruct = request.Source == MessageSource.User && request.ForwardedMessages.Count == 0 } :
+            review with { Route = TurnRoute.Review, Member = null };
+        var localAccess = LocalAccess(guild, viewer, id);
+        RestGuildChannel? localChannel = null;
+        ChannelMessage[]? first = null;
+        var failed = false;
+        if (turn.Route == TurnRoute.Mention)
+        {
+            try
+            {
+                first = await turn.CollectAsync(session.StartMessageId, count, localAccess, async (before, size) =>
+                {
+                    localChannel = await rest.GetChannelAsync(id, HistoryOptions(reportToken)) as RestGuildChannel;
+                    if (localChannel is not IRestMessageChannel source || localChannel.GuildId != guild.Id || localChannel.Id != id)
+                    {
+                        throw new UnauthorizedAccessException();
+                    }
+
+                    var rows = await source.GetMessagesAsync(before, Direction.Before, size, HistoryOptions(reportToken)).FlattenAsync();
+                    return [.. rows.Select(item => ChannelMessage.Read(item, guild, CallerRequest.IsOriginal(item, request.Author.Id)))];
+                });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                BotLogger.Warning("Чат: история перед упоминанием недоступна ({Type})", ex.GetType().Name);
+                first = [];
+                failed = true;
+            }
+
+            if (!localAccess())
+            {
+                return null;
+            }
+        }
+
+        var query = repeat?.Question ?? replay?.Original ?? turn.Query;
+        if (review == null && repeat == null)
+        {
+            turn = (turn with { Replay = replay }).WithPeriod(clock, session.Runtime.History, session.LastMessageId);
+        }
+
         var selection = requested ?? ChannelSelection.Parse(query, guild.TextChannels.Select(c => new ReportChannel(c.Id, c.Name)), id);
-        var recentSearch = MessageSearch.Recent(session.LastSearch, request.Author.Id, request.Timestamp);
-        var prior = reviewer != null ? previous : MessageSearch.Continuation(session.LastSearch, request.Author.Id, request.Timestamp,
+        var recentSearch = turn.HasRequest && turn.Replay == null && (quote == null || quote == session.LastMessageId)
+            ? MessageSearch.Recent(session.LastSearch, request.Author.Id, request.Timestamp) : null;
+        var prior = reviewer != null ? previous : !turn.HasRequest ? null : MessageSearch.Continuation(recentSearch, request.Author.Id, request.Timestamp,
             request.Reference?.MessageId.IsSpecified == true ? request.Reference.MessageId.Value : null, session.LastMessageId, query, selection);
         if (selection.Explicit || prior?.Selection.Explicit == true || prior?.Dependencies is { Length: > 0 })
         {
@@ -123,10 +185,16 @@ internal sealed partial class ChannelHistory(
 
         var reports = ChannelReports.Create(guild, viewer, id, query, selection, reviewer == null ? null : request.Author.Id, (target, allowed, token) =>
             ForChannel(target, allowed, token, null, null));
-        var local = ForChannel(id, _ => true, reportToken, recent, reports);
-        if (reviewer == null && Records.GuildMemory.Current is { } memory)
+        if (reviewer == null && turn.HasRequest)
         {
-            local.Members = new(guild, request, rest, session, local, memory.Members);
+            turn = turn with { Member = session.Focus?.ForRequest(request.Author.Id, turn.At, quote, reports) };
+        }
+
+        var local = ForChannel(id, _ => true, reportToken, recent, reports);
+        if (local.Caller is { } caller && Records.GuildMemory.Current is { } memory)
+        {
+            local.Notes = new(memory.Members, () => guild.GetUser(request.Author.Id) is { } actor && Records.MemberTools.Writer(actor));
+            local.Members = new(guild, request, rest, session, local, memory.Members, caller);
         }
 
         if (retry is { Repeat: false })
@@ -139,10 +207,13 @@ internal sealed partial class ChannelHistory(
         ChannelHistory ForChannel(ulong target, Func<RestGuildChannel, bool> allowed, CancellationToken token,
             ChannelActivity[]? activity, ChannelReports? crossChannel)
         {
-            RestGuildChannel? channel = null;
+            RestGuildChannel? channel = target == id ? localChannel : null;
             return new ChannelHistory(guild.Id, target, session.StartMessageId, request.Id, count, PageAsync, MessageAsync, activity,
-                clock: clock, query: query, repeat: repeat)
+                clock: clock, query: query, repeat: repeat, context: turn)
             {
+                FirstPage = target == id ? first : null,
+                FirstPageSize = target == id && first != null ? Math.Min(count, PageSize) : 0,
+                FirstPageFailed = failed,
                 Index = crossChannel == null || reviewer != null ? null : Records.GuildMemory.Current?.Searches,
                 ImagePage = crossChannel == null ? null : ImagePageAsync,
                 SearchPage = crossChannel == null ? null : SearchAsync,
@@ -155,11 +226,12 @@ internal sealed partial class ChannelHistory(
                     await ForChannel(source, crossChannel.Permissions!.Allowed, token, null, null).FetchMessageAsync(key),
                 Directory = crossChannel,
                 Reports = selection.Explicit ? crossChannel : null,
-                QuotedId = request.Reference?.MessageId.IsSpecified == true ? request.Reference.MessageId.Value : null,
+                QuotedId = quote,
                 RequesterId = request.Author.Id,
                 ResolveAuthor = name => (guild.HasAllMembers ? guild.Users : request.MentionedUsers).Where(u => u.Username.Equals(name, StringComparison.OrdinalIgnoreCase) ||
                         DiscordUi.DiscordMentions.DisplayNameOf(u).Equals(name, StringComparison.OrdinalIgnoreCase))
                     .Select(u => u.Id).Take(2).ToArray() is [var match] ? match : 0,
+                CheckSession = () => ChatGptSessionStore.FindLastActive(id) == active,
                 CheckLocalAccess = LocalAccess(guild, viewer, target)
             };
 
@@ -187,7 +259,8 @@ internal sealed partial class ChannelHistory(
             }
 
             async Task<IReadOnlyList<ChannelMessage>> PageAsync(ulong before, int size) =>
-                [.. (await FetchAsync(before, size)).Select(item => ChannelMessage.Read(item, guild))];
+                [.. (await FetchAsync(before, size)).Select(item => ChannelMessage.Read(item, guild,
+                    before == request.Id && target == id && CallerRequest.IsOriginal(item, request.Author.Id)))];
 
             async Task<MessageMatches> SearchAsync(SearchGuildMessages filters)
             {
@@ -230,7 +303,7 @@ internal sealed partial class ChannelHistory(
 
     private Task<ChannelMessage?> FetchMessageAsync(ulong id) => message(id);
 
-    internal async Task<string> ReadPageAsync()
+    internal async Task<string> ReadPageAsync(bool bareMention = false)
     {
         if (!More)
         {
@@ -238,8 +311,11 @@ internal sealed partial class ChannelHistory(
         }
 
         var count = Math.Min(PageSize, _remaining);
-        var items = (await page(_before, count)).Where(item => item.Id > start && item.Id < _before)
+        var items = (await BatchAsync(_before, count)).Where(item => item.Id > start && item.Id < _before)
             .DistinctBy(item => item.Id).OrderByDescending(item => item.Id).Take(count).ToArray();
+        var instruction = bareMention && _before == _current && items.Length > 0 && Caller != null && CanUseSources &&
+            (Caller.MentionId == _current && Caller.Id == items[0].Id || context == null && Caller.Bind(items[0], RequesterId, channelId))
+            ? Caller.Hint : null;
         _end = items.Length < count;
         _remaining -= items.Length;
         foreach (var item in items)
@@ -252,7 +328,9 @@ internal sealed partial class ChannelHistory(
         Outcome = items.Length == 0 ? AuditCode.Empty : AuditCode.Ok;
         Audit?.Record(AuditStage.HistoryRead, Outcome, count: items.Length, source: channelId);
         return $"[channel history: {items.Length} messages, oldest first; {status}]\n{Hint}\n" +
-            string.Join('\n', items.Reverse().Select(item => item.Describe(false, clock)));
+            (instruction == null ? "" : instruction + "\n") +
+            string.Join('\n', items.Reverse().Select(item => item.Describe(false, clock,
+                instruction != null && item.Id == items[0].Id ? 2048 : 240)));
     }
 
     internal async Task<string> ReadMessagesAsync(string[] ids)
