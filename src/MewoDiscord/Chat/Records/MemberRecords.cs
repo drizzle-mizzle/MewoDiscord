@@ -272,7 +272,12 @@ internal sealed class MemberRecords(MemoryDatabase db)
     {
         if (Card(guild, user) is not { } card)
         {
-            return "[member unavailable]";
+            return "[dossier exists=false]";
+        }
+
+        if (topic == "dossier")
+        {
+            return "[dossier exists=true]";
         }
 
         if (topic == "first")
@@ -290,7 +295,7 @@ internal sealed class MemberRecords(MemoryDatabase db)
                 "moderation" => e.Category == "moderation",
                 _ => false
             })).Take(21).ToArray();
-        return $"[member {topic}; truncated={rows.Length > 20}] " + JsonSerializer.Serialize(rows.Take(20).Select(e =>
+        return $"[dossier exists=true; topic={topic}; truncated={rows.Length > 20}] " + JsonSerializer.Serialize(rows.Take(20).Select(e =>
             topic == "notes" ? e.Text : $"{e.Kind} {clock.Format(e.At)}" +
             (e.Since is { } from ? $" (interval from {clock.Format(from)})" : "") +
             (topic == "moderation" ? $" reason: {(e.Official ? e.Text ?? "none specified" : "unavailable")}" : "")));

@@ -59,6 +59,15 @@ public sealed class ToolContractTests
     }
 
     [Fact]
+    public void ИнструментЧитаетСтатусКонкретногоДосье()
+    {
+        var tool = ChatTools.Registry["get_member_info"];
+        Assert.True(tool.Accepts(JsonSerializer.Deserialize<JsonElement>("""{"member":"KAWAIICH","topic":"dossier"}""")));
+        Assert.False(tool.Accepts(JsonSerializer.Deserialize<JsonElement>("""{"topic":"dossier"}""")));
+        Assert.False(tool.Accepts(JsonSerializer.Deserialize<JsonElement>("""{"member":"all","topic":"directory"}""")));
+    }
+
+    [Fact]
     public async Task УКаждогоИнструментаОдинКонтрактДляСправкиИДвухПротоколов()
     {
         var names = ChatTools.Registry.Keys.ToArray();

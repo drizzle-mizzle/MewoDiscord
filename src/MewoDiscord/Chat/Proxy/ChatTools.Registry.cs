@@ -124,8 +124,8 @@ internal sealed partial class ChatTools
             static t => t.PeriodAccess, static (t, a) => t.PeriodAsync(), inReview: true);
 
         Add("get_member_info", ToolGroup.Members, ToolEffect.Read,
-            "One guild member, one topic. Use a member reference, self, previous, ID or exact name. No directory or full dossier.",
-            """{"type":"object","properties":{"member":{"type":"string"},"topic":{"type":"string","enum":["notes","joins","leaves","first","moderation"]}},"required":["member","topic"],"additionalProperties":false}""",
+            "One guild member, one topic. Use dossier to check whether the card exists, even when it has no notes. Use notes for saved notes. Use a member reference, self, previous, ID or exact name. The directory is available to admins via /dossier.",
+            """{"type":"object","properties":{"member":{"type":"string"},"topic":{"type":"string","enum":["dossier","notes","joins","leaves","first","moderation"]}},"required":["member","topic"],"additionalProperties":false}""",
             static t => t.MemberAccess, static (t, a) => t.MemberAsync(a));
 
         Add("read_first_message", ToolGroup.Members, ToolEffect.Read,

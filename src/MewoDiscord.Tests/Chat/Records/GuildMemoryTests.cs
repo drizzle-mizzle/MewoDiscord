@@ -39,6 +39,21 @@ public sealed class GuildMemoryTests : IDisposable
     }
 
     [Fact]
+    public void КарточкаСуществуетБезЗаметокИТолькоНаСвоёмСервере()
+    {
+        using var db = MemoryDatabase.Open(_root);
+        var records = new MemberRecords(db);
+        Assert.True(records.Join(1, _alex, _now));
+
+        Assert.Equal("[dossier exists=true]", records.Info(1, 3, "dossier", _clock));
+        Assert.Equal("[dossier exists=true; topic=notes; truncated=False] []", records.Info(1, 3, "notes", _clock));
+        Assert.Equal("[dossier exists=false]", records.Info(2, 3, "dossier", _clock));
+        Assert.Equal("[dossier exists=false]", records.Info(1, 4, "notes", _clock));
+        Assert.True(records.Forget(1, 3));
+        Assert.Equal("[dossier exists=false]", records.Info(1, 3, "dossier", _clock));
+    }
+
+    [Fact]
     public void ШифрованиеПовторнаяДоставкаИУдаление()
     {
         const string secret = "secret-example-345";

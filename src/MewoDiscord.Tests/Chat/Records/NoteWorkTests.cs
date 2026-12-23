@@ -1,4 +1,5 @@
 using Discord;
+using MewoDiscord.DiscordUi;
 using static MewoDiscord.Chat.Proxy.ChatGptClient;
 using MewoDiscord.Chat;
 using MewoDiscord.Chat.History;
@@ -167,6 +168,79 @@ public sealed class NoteWorkTests : IDisposable
         Assert.Equal("failed", result.Status);
         Assert.Equal("failed", Assert.Single(memory.Operations).Status);
         Assert.Empty(records.Page(1, 3, "notes", 0, 10)!.Items);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ПодтверждениеОбновляетОбаСообщенияБезПубликацииТекста(bool cancel)
+    {
+        using var db = MemoryDatabase.Open(_root.FullName);
+        var work = new NoteWork(new MemberRecords(db), () => true);
+        var offer = new MessageProperties();
+        var preview = new MessageProperties();
+        var confirmation = new NoteConfirmation(work)
+        {
+            Offer = edit => { edit(offer); return Task.CompletedTask; },
+            Preview = edit => { edit(preview); return Task.CompletedTask; }
+        };
+        var queue = new PublicationQueue<NoteConfirmation>(TimeProvider.System);
+        var ticket = queue.Offer(new(1, 2, 3, 7, false), confirmation)!;
+        ticket.Message = 4;
+        using var job = new ReportJob();
+        Assert.Same(ticket, queue.Begin(ticket.Key, 1, 2, 4, 7, false, job));
+        Assert.True(queue.Ready(ticket, 5, new(["силли"], [])));
+        Assert.Null(queue.Claim(ticket.Key, 1, 2, 5, 8, cancel));
+        var claimed = queue.Claim(ticket.Key, 1, 2, 5, 7, cancel)!;
+        var receipt = cancel ? new NoteReceipt("failed", "cancelled", BotMessages.NoteCancelled()) :
+            new NoteReceipt("saved", "ok", "Записал в досье <@3> «силли»");
+        await claimed.Request.UpdateAsync(receipt);
+        Assert.Null(queue.Claim(ticket.Key, 1, 2, 5, 7, cancel));
+        Assert.Equal(cancel ? BotMessages.NoteCancelled() : BotMessages.NoteStored(), offer.Content.Value);
+        Assert.Equal(receipt.Message, preview.Content.Value);
+        Assert.Empty(offer.Components.Value.Components);
+        Assert.Empty(preview.Components.Value.Components);
+    }
+
+    [Fact]
+    public async Task ИстечениеСрокаСнимаетКнопкуДажеБезПредпросмотра()
+    {
+        using var db = MemoryDatabase.Open(_root.FullName);
+        var work = new NoteWork(new MemberRecords(db), () => true);
+        var offer = new MessageProperties();
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var confirmation = new NoteConfirmation(work)
+        {
+            Offer = edit =>
+            {
+                edit(offer);
+                finished.SetResult();
+                return Task.CompletedTask;
+            }
+        };
+        var queue = new PublicationQueue<NoteConfirmation>(TimeProvider.System);
+        var ticket = queue.Offer(new(1, 2, 3, 7, false), confirmation, expired: confirmation.Expire)!;
+        ticket.Expires = DateTimeOffset.UtcNow.AddSeconds(-1);
+        queue.Sweep();
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(BotMessages.NoteExpired(), offer.Content.Value);
+        Assert.Empty(offer.Components.Value.Components);
+    }
+
+    [Fact]
+    public async Task УдалённоеСообщениеНеМешаетОбновитьВторое()
+    {
+        using var db = MemoryDatabase.Open(_root.FullName);
+        var work = new NoteWork(new MemberRecords(db), () => true);
+        var preview = new MessageProperties();
+        var confirmation = new NoteConfirmation(work)
+        {
+            Offer = _ => throw new InvalidOperationException(),
+            Preview = edit => { edit(preview); return Task.CompletedTask; }
+        };
+        await confirmation.UpdateAsync(NoteReceipt.Failed());
+        Assert.Equal(BotMessages.NoteFailed(), preview.Content.Value);
+        Assert.Empty(preview.Components.Value.Components);
     }
 
     [Fact]

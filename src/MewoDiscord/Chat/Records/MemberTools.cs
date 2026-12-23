@@ -218,18 +218,19 @@ internal sealed partial class MemberTools(SocketGuild guild, SocketUserMessage r
 
         if (tool == "get_member_info")
         {
-            if (user == 0 || topic is not ("notes" or "joins" or "first" or "leaves" or "moderation"))
+            if (user == 0 || topic is not ("dossier" or "notes" or "joins" or "first" or "leaves" or "moderation"))
             {
                 return "[clarify member or topic]";
             }
 
             _selected = user;
             _topic = topic;
-            var info = records.Info(guild.Id, user, topic, history.Clock!, history.Clock!.Parse(instruction.Text));
+            var period = topic == "dossier" ? null : history.Clock!.Parse(instruction.Text);
+            var info = records.Info(guild.Id, user, topic, history.Clock!, period);
             history.Outcome = info switch
             {
                 "[member store unavailable]" => AuditCode.ReadFailed,
-                "[member unavailable]" or "[first message unknown]" => AuditCode.Empty,
+                "[dossier exists=false]" or "[first message unknown]" => AuditCode.Empty,
                 _ => AuditCode.Ok
             };
             return info;
