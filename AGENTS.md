@@ -64,5 +64,5 @@ dotnet test src/MewoDiscord.Tests -c Release --no-build --settings src/MewoDisco
   в ответ команду обновления для запуска из корня репозитория на сервере.
 
   ```sh
-  git pull && docker compose up -d --build --force-recreate --no-deps mewo-bot
+  git pull --ff-only && sh scripts/deploy-image.sh "$(git rev-parse HEAD)"
   ```

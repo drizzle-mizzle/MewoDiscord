@@ -1,0 +1,3 @@
+services:
+  mewo-bot:
+    image: ${MEWO_IMAGE:?Укажите образ с SHA коммита}

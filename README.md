@@ -95,6 +95,30 @@ docker compose config --quiet
 docker compose up -d --build
 ```
 
+### Деплой на VPS
+
+GitHub Actions публикует образ `linux/amd64` в приватный пакет
+`ghcr.io/drizzle-mizzle/mewodiscord` с тегом полного SHA коммита.
+Перед первым скачиванием войдите на VPS в GHCR от имени пользователя
+деплоя. Для этого нужен классический токен GitHub с правом `read:packages`.
+Локальный SSH-клиент передаёт токен в стандартный ввод Docker.
+
+```powershell
+./.agents/skills/mewo-host/scripts/host.ps1 -RegistryLogin drizzle-mizzle
+./.agents/skills/mewo-host/scripts/host.ps1 -Deploy
+```
+
+Запускайте деплой после успешной публикации образа. Из корня репозитория
+на VPS можно выполнить:
+
+```sh
+git pull --ff-only && sh scripts/deploy-image.sh "$(git rev-parse HEAD)"
+```
+
+Обновляется только контейнер бота. Для отката передайте SHA предыдущего
+опубликованного образа в `scripts/deploy-image.sh`. SHA запущенного образа
+показывает `host.ps1 -Status` в поле `ImageRevision`.
+
 ### Локальный запуск
 
 Установите .NET 10 SDK. Чтобы использовать временную папку системы, уберите

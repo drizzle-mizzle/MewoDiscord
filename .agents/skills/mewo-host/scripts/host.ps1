@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory, ParameterSetName='Audit')][ValidatePattern('^[0-9a-fA-F]{16}\z')][string]$OperationId,
     [Parameter(Mandatory, ParameterSetName='Time')][DateTimeOffset]$At,
     [Parameter(Mandatory, ParameterSetName='Deploy')][switch]$Deploy,
+    [Parameter(Mandatory, ParameterSetName='Registry')][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\z')][string]$RegistryLogin,
     [switch]$CheckOnly
 )
 
@@ -22,18 +23,13 @@ function Read-HostSettings {
     foreach ($node in $assignments) {
         if ($node.Left -isnot [System.Management.Automation.Language.VariableExpressionAst]) { continue }
         $key = $node.Left.VariablePath.UserPath
-        if ($key -notin 'SshUser','SshHost','SshPassword','RemoteDir','Service','remoteCommand') { continue }
+        if ($key -notin 'SshUser','SshHost','SshPassword','RemoteDir') { continue }
         $value = $node.Right.Expression
-        if ($key -eq 'remoteCommand') {
-            if ($value -isnot [System.Management.Automation.Language.ExpandableStringExpressionAst]) { throw 'command' }
-            foreach ($part in $value.NestedExpressions) {
-                if ($part.Extent.Text -notin '$RemoteDir','$Service') { throw 'variable' }
-            }
-        } elseif ($value -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { throw 'literal' }
+        if ($value -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { throw 'literal' }
         $settings.Add($key, $value.Value)
     }
-    if ($settings.Count -ne 6 -or $settings.RemoteDir -notmatch '^/[a-zA-Z0-9_./-]+\z' -or
-        $settings.Service -cne 'mewo-bot' -or $settings.Values -contains '') { throw 'settings' }
+    if ($settings.Count -ne 4 -or $settings.RemoteDir -notmatch '^/[a-zA-Z0-9_./-]+\z' -or
+        $settings.Values -contains '') { throw 'settings' }
     return $settings
 }
 
@@ -41,6 +37,29 @@ function Invoke-HostCommand([string]$Command, [int]$Seconds = 120) {
     $result = Invoke-SSHCommand -SessionId $session.SessionId -Command $Command -TimeOut $Seconds -ErrorAction Stop
     if ($null -eq $result -or $result.ExitStatus -ne 0) { throw 'remote' }
     return $result.Output
+}
+
+function Set-RegistryLogin([SecureString]$Token) {
+    if ($Token.Length -eq 0) { throw 'empty token' }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(([pscredential]::new($RegistryLogin, $Token)).GetNetworkCredential().Password)
+    $command = $session.Session.CreateCommand("umask 077; docker login ghcr.io --username '$RegistryLogin' --password-stdin")
+    try {
+        $command.CommandTimeout = [TimeSpan]::FromSeconds(60)
+        $pending = $command.ExecuteAsync()
+        $inputStream = $command.CreateInputStream()
+        try {
+            $inputStream.Write($bytes, 0, $bytes.Length)
+            $inputStream.WriteByte(10)
+        } finally {
+            $inputStream.Dispose()
+        }
+        $pending.GetAwaiter().GetResult()
+        if ($command.ExitStatus -ne 0) { throw 'registry login rejected' }
+        'GHCR login OK.'
+    } finally {
+        [array]::Clear($bytes)
+        $command.Dispose()
+    }
 }
 
 function Get-BotStatus {
@@ -55,7 +74,7 @@ docker logs --since "$(docker inspect -f '{{.State.StartedAt}}' "$id")" --tail 5
 df -Pm . | awk 'END{print $4}'
 awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo
 docker inspect -f '{{.State.Status}}' cliproxy 2>/dev/null || echo unknown
-pgrep -fc '^docker compose up .*--build .*mewo-bot' || :
+pgrep -fc '^docker compose up .*--build .*mewo-bot|^sh scripts/deploy-image.sh ' || :
 docker logs --since "$(docker inspect -f '{{.State.StartedAt}}' "$id")" --tail 5000 "$id" 2>&1 | awk '
 /Не удалось проверить доступ к участникам Discord|members_probe_failed/{status="probe_failed"}
 /Сводки по нескольким каналам отключены|members_disabled/{status="disabled"}
@@ -63,9 +82,12 @@ docker logs --since "$(docker inspect -f '{{.State.StartedAt}}' "$id")" --tail 5
 /members_incomplete/{status="incomplete"}
 /members_recovered/{status="recovered"}
 END {print status?status:"unknown"}'
+uname -m
+docker inspect -f '{{with index .Config.Labels "org.opencontainers.image.revision"}}{{.}}{{else}}unknown{{end}}' "$id"
 '@
     $lines = @(Invoke-HostCommand ($prefix + $probe.Replace("`r",'')))
-    if ($lines.Count -ne 9 -or $lines[8] -cnotmatch '^(probe_failed|disabled|incomplete|enabled|recovered|unknown)$' -or $lines[0] -cnotmatch '^[a-f0-9]{40}$' -or
+    if ($lines.Count -ne 11 -or $lines[9] -cnotmatch '^[a-zA-Z0-9_]+$' -or $lines[10] -cnotmatch '^(unknown|[a-f0-9]{40})$' -or
+        $lines[8] -cnotmatch '^(probe_failed|disabled|incomplete|enabled|recovered|unknown)$' -or $lines[0] -cnotmatch '^[a-f0-9]{40}$' -or
         $lines[2] -cnotmatch '^sha256:[a-f0-9]{64}$' -or $lines[6] -notmatch '^[a-z]+$' -or
         $lines[1] -cnotmatch '^([a-z]+) (\d+) (sha256:[a-f0-9]{64}) (true|false)$') { throw 'status' }
     [pscustomobject]@{
@@ -73,6 +95,7 @@ END {print status?status:"unknown"}'
         ImageMatches=($Matches[3] -eq $lines[2]); OomKilled=($Matches[4] -eq 'true')
         GatewaySignals=[int]$lines[3]; DiskFreeMiB=[int]$lines[4]; MemoryAvailableMiB=[int]$lines[5]; Proxy=$lines[6]
         DeployProcesses=[int]$lines[7]; MembersSignal=$lines[8]
+        Architecture=$lines[9]; ImageRevision=$lines[10]
     }
 }
 
@@ -138,12 +161,16 @@ try {
     Import-Module Posh-SSH -ErrorAction Stop
     $cfg = Read-HostSettings
     $prefix = "cd '$($cfg.RemoteDir)' || exit 1; "
-    $update = $cfg.remoteCommand.Replace('$RemoteDir',$cfg.RemoteDir).Replace('$Service',$cfg.Service)
-    if ($update -notmatch 'git pull --ff-only' -or $update -notmatch 'docker compose up' -or $update.Contains('$')) { throw 'template' }
     if ($CheckOnly) { 'Local settings OK. No connection.'; return }
+    $registryToken = if ($RegistryLogin) { Read-Host 'GHCR token (classic, read:packages)' -AsSecureString }
     $stage = 'SSH connection / trusted host'
     $credential = [pscredential]::new($cfg.SshUser,(ConvertTo-SecureString $cfg.SshPassword -AsPlainText -Force))
     $session = New-SSHSession -ComputerName $cfg.SshHost -Credential $credential -ErrorOnUntrusted -ConnectionTimeout 30 -KeepAliveInterval 15
+    if ($RegistryLogin) {
+        $stage = 'GHCR login'
+        try { Set-RegistryLogin $registryToken } finally { $registryToken.Dispose() }
+        return
+    }
     if ($PSCmdlet.ParameterSetName -in 'Logs','Audit') {
         $stage = 'audit query'
         Get-AuditEvents
@@ -160,9 +187,12 @@ try {
         if ($expected -cnotmatch '^[0-9a-f]{40}$' -or $expected -ne (git -C $root rev-parse origin/master) -or
             (Invoke-HostCommand ($prefix + 'git branch --show-current')) -ne 'master') { throw 'branch' }
         $stage = 'check for active deployment'
-        if ((Invoke-HostCommand ($prefix + "pgrep -fc '^docker compose up .*--build .*mewo-bot' || :")) -ne '0') { throw 'busy' }
+        if ((Invoke-HostCommand ($prefix + "pgrep -fc '^docker compose up .*--build .*mewo-bot|^sh scripts/deploy-image.sh ' || :")) -ne '0') { throw 'busy' }
+        $stage = 'sync master'
+        $null = Invoke-HostCommand ($prefix + ('git pull --ff-only && test "$(git rev-parse HEAD)" = {0}' -f $expected))
         $stage = 'deploy (check status before retry)'
-        $null = Invoke-HostCommand $update 1200
+        $deploymentClock = [Diagnostics.Stopwatch]::StartNew()
+        $timings = @(Invoke-HostCommand ($prefix + "sh scripts/deploy-image.sh '$expected'") 1200)
     }
     $stage = 'status'
     for ($i=0; $i -lt 7; $i++) {
@@ -170,8 +200,16 @@ try {
         if (!$Deploy -or $state.GatewaySignals -gt 0 -or $i -eq 6) { break }
         Start-Sleep -Seconds 5
     }
+    if ($Deploy) {
+        foreach ($timing in $timings) {
+            if ($timing -cmatch '^(PullMs|RecreateMs)=([0-9]+)$') {
+                Add-Member -InputObject $state -NotePropertyName $Matches[1] -NotePropertyValue ([long]$Matches[2]) -Force
+            }
+        }
+        Add-Member -InputObject $state -NotePropertyName 'DeployVerifyMs' -NotePropertyValue $deploymentClock.ElapsedMilliseconds
+    }
     $state | ConvertTo-Json -Compress
-    if ($Deploy -and ($state.Commit -ne $expected -or !$state.ImageMatches -or $state.State -ne 'running' -or
+    if ($Deploy -and ($state.Commit -ne $expected -or $state.ImageRevision -ne $expected -or !$state.ImageMatches -or $state.State -ne 'running' -or
         !$state.GatewaySignals -or $state.Restarts -or $state.Proxy -ne 'running')) {
         $stage = 'deployment verification'
         throw 'unverified'
