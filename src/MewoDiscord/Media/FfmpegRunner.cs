@@ -25,7 +25,9 @@ public static class FfmpegRunner
     private const int ProbeTimeoutSeconds = 60;
 
     internal static readonly string[] LocalInputOptions =
-        ["-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,gif,apng,avi,webp_pipe,webp,mpeg,mpegts,ogg,flv"];
+        ["-protocol_whitelist", "file", "-format_whitelist",
+            "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,gif,apng,avi,webp_pipe,webp,mpeg,mpegts,ogg,flv," +
+            "image2,png_pipe,jpeg_pipe,mp3,wav,flac,aac"];
 
     internal static readonly string[] AllowedFormats = ["gif", "mp4", "webm", "png", "jpg", "webp"];
 
@@ -387,6 +389,7 @@ public static class FfmpegRunner
             arguments.AddRange(["-ss", Format(clip.Start)]);
         }
 
+        arguments.AddRange(LocalInputOptions);
         arguments.AddRange(["-i", inputPath]);
 
         if (double.IsFinite(clip.Duration))

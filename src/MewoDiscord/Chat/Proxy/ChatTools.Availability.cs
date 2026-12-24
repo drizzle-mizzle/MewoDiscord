@@ -50,6 +50,9 @@ internal sealed partial class ChatTools
         HasRoom && references.CanSearch ? Ready : ImageLimit;
     private Availability AttachmentAccess => references == null ? Disabled :
         references.CanAttach ? Ready : Source("image_not_loaded", AvatarAccess.Enabled ? new("get_avatar") : null);
+    private Availability ConversionAccess => PrepareConversion == null ? Disabled :
+        Remote || history?.CheckLocalAccess?.Invoke() == false ? Denied :
+        _conversionTried ? Limit("already_attempted") : Ready;
     private bool VideoEnabled => videos != null && AppConfig.MediaSettings.AnalyzeVideo && AppConfig.ChatGptSettings.UseVideoTool;
     private Availability OpenVideoAccess => !VideoEnabled ? Disabled : !FileScope ? LocalFilesAccess :
         HasRoom && videos!.CanOpen ? Ready : ImageLimit;
@@ -63,6 +66,7 @@ internal sealed partial class ChatTools
 
     private Availability? Stop =>
         HasDraft ? new("needs_confirmation", "note_staged") :
+        PendingConversion != null ? Limit("conversion_queued") :
         TransportUnsupported ? new("unavailable", "transport_unsupported") :
         Job.Token.IsCancellationRequested ? Limit("cancelled") :
         Job.Started || _reports?.Ran == true ? Limit("report_started") :

@@ -25,7 +25,7 @@ public static partial class ChatGptSessionHandler
         ChatGptClient.ChatContext Context,
         IReadOnlyDictionary<string, ulong> Mentionable,
         VideoTurn? Videos = null, ChannelHistory? History = null, ReferenceImages? References = null, bool EditingImage = false,
-        bool BareMention = false);
+        bool BareMention = false, Func<string?, Task<Func<Task<bool>>?>>? PrepareConversion = null);
 
     public static async Task<bool> TryHandleAsync(SocketUserMessage message, DiscordSocketRestClient rest)
     {
@@ -46,7 +46,7 @@ public static partial class ChatGptSessionHandler
 
             if (media?.ChannelId == message.Channel.Id)
             {
-                StartMediaTurn(message, media);
+                StartMediaTurn(message, media, rest);
                 return true;
             }
 
@@ -60,9 +60,10 @@ public static partial class ChatGptSessionHandler
         }
 
         var mentioned = message.MentionedUsers.Any(u => u.Id == botId);
+        var repliesToBot = message.ReferencedMessage?.Author.Id == botId;
         var repeat = referencedId != null && message.Attachments.Count == 0 && ReportRetry.IsRepeat(message.Content, botId);
         var entry = ChatGptSessionStore.FindLastActive(message.Channel.Id);
-        if (!mentioned && (!repeat || entry?.GuildId != guild.Id))
+        if (!mentioned && !repliesToBot && (!repeat || entry?.GuildId != guild.Id))
         {
             if (AppConfig.ChatGptSettings.AutoContinue && entry?.GuildId == guild.Id && entry.Conversation is { } window &&
                 window.TryCandidate(message.Id, message.Author.Id, message.Timestamp, message.Content,
@@ -102,7 +103,7 @@ public static partial class ChatGptSessionHandler
                     quoted.Author.Id, quoted.Channel.Id, quoted.Content, quoted.Timestamp);
             }
 
-            if (!mentioned && retry == null && replay == null)
+            if (!mentioned && quoted?.Author.Id != botId && retry == null && replay == null)
             {
                 return false;
             }
@@ -116,12 +117,12 @@ public static partial class ChatGptSessionHandler
             }
         }
 
-        if (replay == null && retry?.Repeat != true && await CustomAiActionHandler.TryHandleAsync(message, botId, quoted))
+        if (replay == null && retry?.Repeat != true && await CustomAiActionHandler.TryHandleAsync(message, botId, quoted, rest))
         {
             return true;
         }
 
-        if (entry?.GuildId == guild.Id)
+        if ((mentioned || repeat) && entry?.GuildId == guild.Id)
         {
             QueueTurn(message, rest, entry, quoted, retry: retry, replay: replay);
             return true;
@@ -130,13 +131,13 @@ public static partial class ChatGptSessionHandler
         return false;
     }
 
-    private static void StartMediaTurn(SocketUserMessage message, MediaSession session)
+    private static void StartMediaTurn(SocketUserMessage message, MediaSession session, DiscordSocketRestClient rest)
     {
         BackgroundTasks.Run(async () =>
         {
             try
             {
-                await ConvertMedia.ContinueAsync(message, session);
+                await ConvertMedia.ContinueAsync(message, session, rest);
             }
             catch (Exception ex)
             {
@@ -326,8 +327,52 @@ public static partial class ChatGptSessionHandler
                 Videos = videos,
                 History = history,
                 BareMention = bareMention,
+                PrepareConversion = replay == null && retry?.Repeat != true ? PrepareConversionAsync : null,
                 References = ReferenceImages.ForMessage(message, quoted?.Author, history)
             }, job);
+
+            async Task<Func<Task<bool>>?> PrepareConversionAsync(string? source)
+            {
+                bool Allowed() => !job.Token.IsCancellationRequested && history?.CanUseSources != false &&
+                    history?.Reports?.Explicit != true;
+
+                if (!Allowed())
+                {
+                    return null;
+                }
+
+                var instruction = history?.Caller is { MentionId: not null } caller ? caller.Original : message.Content;
+                if (string.IsNullOrWhiteSpace(StripBotMention(instruction, guild?.CurrentUser.Id ?? 0)))
+                {
+                    return null;
+                }
+
+                ChatMedia? media;
+                if (source is null or "current")
+                {
+                    media = ConversionSource.Read(message);
+                    if (source == null && !ConversionSource.HasSource(media))
+                    {
+                        media = quoted == null ? null : ConversionSource.Read(quoted);
+                    }
+                }
+                else
+                {
+                    var reply = message.Reference?.MessageId.IsSpecified == true ? message.Reference.MessageId.Value : 0;
+                    var target = source == "reply" ? reply : ulong.TryParse(source, out var id) ? id : 0;
+                    if (target == 0 || target != reply && history?.CanConvertMessage(target) != true)
+                    {
+                        return null;
+                    }
+
+                    var holder = await FetchFreshAsync(rest, message.Channel.Id, target);
+                    media = holder?.Id == target && holder.Channel.Id == message.Channel.Id ? ConversionSource.Read(holder) : null;
+                }
+
+                return media == null || !ConversionSource.HasSource(media) || !Allowed() ? null :
+                    () => ConvertMedia.ExecuteAsync(message, instruction, media, rest, allowed: Allowed, allowCreative: false);
+            }
+
             if (AppConfig.ChatGptSettings.AutoContinue && history != null && sent?.Content is { Length: > 0 } answer)
             {
                 if (history.Members?.Used == true)
@@ -446,6 +491,7 @@ public static partial class ChatGptSessionHandler
         {
             ImageStarted = progress.ImageStarted,
             BareMention = request.BareMention,
+            PrepareConversion = request.PrepareConversion,
             Context = request.History?.Turn ?? new TurnContext(entry.GuildId, channel.Id, entry.Id, request.RequesterId,
                 referenceMessageId, null, request.BareMention ? TurnRoute.Mention : TurnRoute.Direct,
                 new(referenceMessageId, "", 0, entry.LastMessageId))
@@ -555,6 +601,15 @@ public static partial class ChatGptSessionHandler
             tools.RecordNotice("access_changed");
             job.Audit?.Finish(AuditStage.Blocked, AuditCode.AccessChanged);
             return await NoticeAsync(BotMessages.ChatGptChangedAccess());
+        }
+
+        if (tools.PendingConversion is { } convert)
+        {
+            await progress.DisposeAsync();
+            var fileDelivered = await convert();
+            job.Audit?.Finish(fileDelivered ? AuditStage.Completed : AuditStage.Failed,
+                fileDelivered ? AuditCode.Ok : AuditCode.Failed);
+            return null;
         }
 
         if (job.Channels == 0 && (job.Started || job.AccessDenied))
@@ -814,7 +869,7 @@ public static partial class ChatGptSessionHandler
         }
     }
 
-    private static async Task<IMessage?> FetchFreshAsync(DiscordSocketRestClient rest, ulong channelId, ulong messageId)
+    internal static async Task<IMessage?> FetchFreshAsync(DiscordSocketRestClient rest, ulong channelId, ulong messageId)
     {
         try
         {

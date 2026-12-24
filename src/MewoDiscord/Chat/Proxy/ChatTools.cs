@@ -25,6 +25,10 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     internal string[] ProviderTools { get; set; } = [];
     internal bool TransportUnsupported { get; set; }
     internal bool HasDraft => history?.Notes?.Draft != null;
+    internal bool HasStagedAction => HasDraft || PendingConversion != null;
+    internal Func<string?, Task<Func<Task<bool>>?>>? PrepareConversion { get; init; }
+    internal Func<Task<bool>>? PendingConversion { get; private set; }
+    private bool _conversionTried;
     internal bool BareMention { get; init; }
     internal bool PrivateReview => history?.Reviewing == true;
     internal Action? ImageStarted { get; init; }
@@ -34,6 +38,16 @@ internal sealed partial class ChatTools(VideoTurn? videos, ChannelHistory? histo
     {
         ImageRequested = true;
         ImageStarted?.Invoke();
+    }
+
+    private async Task<ChatTurn> ConvertAsync(string? source)
+    {
+        _conversionTried = true;
+        PendingConversion = await PrepareConversion!(source);
+        _requiresHistory |= PendingConversion != null && history != null;
+        return PendingConversion != null ? new("user", "[file conversion queued]", []) :
+            new("user", "[media source unavailable; ask for an attachment or a link to the media]", [])
+            { Outcome = Audit.AuditCode.SourceUnavailable };
     }
 
     internal int Active => (videos?.Current?.Active ?? 0) + 1;

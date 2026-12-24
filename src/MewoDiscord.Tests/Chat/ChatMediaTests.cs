@@ -1,5 +1,6 @@
 using System.Net;
 using Discord;
+using MewoDiscord.Actions;
 using MewoDiscord.Chat;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
@@ -30,6 +31,80 @@ public class ChatMediaTests
         Assert.Equal("movie.mp4", video.Name);
         Assert.Equal(PostLink.Parse(Post), media.Post);
         Assert.False(media.NeedsRefresh);
+    }
+
+    [Fact]
+    public async Task КонвертацияЧитаетКарточкуГалереиБезОбычногоВложения()
+    {
+        var source = Gallery(Clip);
+        Assert.True(ConversionSource.HasSource(source));
+        var resolver = new ChatMediaResolver(_ => throw new InvalidOperationException(), _ => throw new InvalidOperationException());
+        await using var candidates = ConversionSource.CandidatesAsync(source, resolver).GetAsyncEnumerator();
+        Assert.True(await candidates.MoveNextAsync());
+        Assert.Equal(Clip, candidates.Current.Url);
+    }
+
+    [Fact]
+    public async Task КонвертацияМожетПовторитьЗагрузкуСОбновлённойПодписью()
+    {
+        var source = Gallery(Clip + "?old");
+        var resolver = new ChatMediaResolver(_ => Task.FromResult<ChatMedia?>(Gallery(Clip + "?new")),
+            _ => Task.FromResult<IReadOnlyList<SocialMedia>>([new(Original, true, null)]));
+        var urls = new List<string>();
+        await foreach (var file in ConversionSource.CandidatesAsync(source, resolver))
+        {
+            urls.Add(file.Url);
+        }
+
+        Assert.Equal([Clip + "?old", Clip + "?new", Original], urls);
+    }
+
+    [Theory]
+    [InlineData(Post, Original, "X")]
+    [InlineData("https://t.me/artist/123", "https://cdn4.telesco.pe/file/clip.mp4", "Telegram")]
+    public async Task КонвертацияИзСсылкиБерётВидеоИзПубликации(string link, string video, string service)
+    {
+        var source = ConversionSource.WithLinks(ChatMedia.Read(1, [], [], []), $"Сконвертируй в GIF <{link}>");
+        Assert.True(ConversionSource.HasSource(source));
+        var lookups = 0;
+        var resolver = new ChatMediaResolver(_ => Task.FromResult<ChatMedia?>(source), post =>
+        {
+            Assert.Equal(service, post.Source);
+            lookups++;
+            return Task.FromResult<IReadOnlyList<SocialMedia>>([new(video, true, null)]);
+        });
+        var urls = new List<string>();
+        await foreach (var file in ConversionSource.CandidatesAsync(source, resolver))
+        {
+            urls.Add(file.Url);
+        }
+
+        Assert.Equal([video], urls);
+        Assert.Equal(1, lookups);
+    }
+
+    [Fact]
+    public async Task КонвертацияНеПодменяетВидеофайлМиниатюрой()
+    {
+        var media = ChatMedia.Read(1, [], [new EmbedBuilder().WithUrl(Post)
+            .WithThumbnailUrl("https://pbs.twimg.com/thumb.jpg").Build()], []);
+        var resolver = new ChatMediaResolver(_ => Task.FromResult<ChatMedia?>(media), _ => Task.FromResult<IReadOnlyList<SocialMedia>>([]));
+        await foreach (var _ in ConversionSource.CandidatesAsync(media, resolver))
+        {
+            Assert.Fail("Миниатюра не является оригиналом видео.");
+        }
+    }
+
+    [Theory]
+    [InlineData("https://video.twimg.com/ext/movie.mp4", true)]
+    [InlineData("https://cdn.discordapp.com/attachments/42/77/audio.m4a", true)]
+    [InlineData("https://example.com/movie.mp4", false)]
+    [InlineData("https://video.twimg.com:9000/movie.mp4", false)]
+    [InlineData("https://video.twimg.com@host.invalid/movie.mp4", false)]
+    public void КонвертацияПринимаетПрямыеСсылкиТолькоСПоддерживаемыхСерверов(string url, bool accepted)
+    {
+        var media = ConversionSource.WithLinks(ChatMedia.Read(1, [], [], []), url);
+        Assert.Equal(accepted, ConversionSource.HasSource(media));
     }
 
     [Fact]

@@ -18,7 +18,7 @@ internal sealed partial class ChatTools
 
     private static readonly string[] _commands =
     [
-        "Direct request with attached or quoted file: convert, trim, crop, resize, extract frame or audio",
+        "File processing: convert_media can use an attachment, media link, quoted card, or local history message",
         "Discord commands: /help, /chatgpt new, /chatgpt sessions",
         "Admin interactions only: /purge, /say, /reinstall, /chatgpt-auth, /dossier (browse or delete only)",
         "Automatic previews: X, Telegram, YouTube. X translation via reaction"

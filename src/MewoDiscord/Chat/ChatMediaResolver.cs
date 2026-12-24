@@ -17,8 +17,11 @@ internal sealed class ChatMediaResolver(
     private PostLink? _lookup;
     private readonly List<ChatMediaFile> _originals = [];
 
-    internal async Task<List<ChatMediaFile>> CollectAsync(ChatMedia media, bool quoted, bool allowVideo, bool alreadyFresh = false)
+    internal async Task<List<ChatMediaFile>> CollectAsync(ChatMedia media, bool quoted, bool allowVideo, bool alreadyFresh = false,
+        Func<ChatMediaFile, bool>? accept = null)
     {
+        bool Usable(ChatMediaFile file) => !file.Preview && file.Available && (accept?.Invoke(file) != false);
+
         if (alreadyFresh)
         {
             _fresh[media.MessageId] = media;
@@ -27,7 +30,7 @@ internal sealed class ChatMediaResolver(
         {
             var updated = await RefreshAsync(media.MessageId);
             if (updated != null && (updated.Post == null || media.Post == null || updated.Post == media.Post) &&
-                (updated.Files.Any(file => !file.Preview && file.Available) ||
+                (updated.Files.Any(Usable) ||
                 media.Files.All(file => !file.Available)))
             {
                 media = updated with { Post = updated.Post ?? media.Post };
@@ -53,7 +56,7 @@ internal sealed class ChatMediaResolver(
         }
 
         _messages[media.MessageId] = media;
-        if (!quoted || media.Post == null || media.Files.Any(file => !file.Preview && file.Available))
+        if (!quoted || media.Post == null || media.Files.Any(Usable))
         {
             return media.Files;
         }

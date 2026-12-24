@@ -439,6 +439,8 @@ public static class BotMessages
     public static string MediaFailed() =>
         Format(nameof(MediaFailed));
 
+    public static string MediaProcessing() => Format(nameof(MediaProcessing));
+
     public static string MediaDiskUnknown() =>
         Format(nameof(MediaDiskUnknown));
 

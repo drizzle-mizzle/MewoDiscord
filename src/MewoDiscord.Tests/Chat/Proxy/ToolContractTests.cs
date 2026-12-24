@@ -58,6 +58,42 @@ public sealed class ToolContractTests
         Assert.Equal(["read_history", "read_messages"], memory.Operations.Select(o => o.Tool));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task КонвертацияСтавитОднуОперациюЧерезОбаПротокола(bool responses)
+    {
+        var prepared = 0;
+        var executed = 0;
+        var tools = new ChatTools(null, null)
+        {
+            PrepareConversion = source =>
+            {
+                Assert.Equal("reply", source);
+                prepared++;
+                return Task.FromResult<Func<Task<bool>>?>(() =>
+                {
+                    executed++;
+                    return Task.FromResult(true);
+                });
+            }
+        };
+        var turn = new ChatTurn("user", "Можешь перекодировать в гифку и отправить сюда?", []);
+        var body = responses ? BuildResponsesRequestJson("m", 100, [], turn) : BuildChatRequestJson("m", 100, [], turn);
+        var result = await PostWithInspectionAsync(responses ? "/v1/responses" : "/v1/chat/completions", body, tools, json =>
+        {
+            Assert.Contains("convert_media", json);
+            return Task.FromResult(Call(responses, "convert_media", """{"source":"reply"}"""));
+        });
+
+        Assert.Null(result.Body);
+        Assert.Equal(1, prepared);
+        Assert.Equal(0, executed);
+        Assert.Empty(tools.Available());
+        Assert.True(await tools.PendingConversion!());
+        Assert.Equal(1, executed);
+    }
+
     [Fact]
     public void ИнструментЧитаетСтатусКонкретногоДосье()
     {
@@ -71,7 +107,7 @@ public sealed class ToolContractTests
     public async Task УКаждогоИнструментаОдинКонтрактДляСправкиИДвухПротоколов()
     {
         var names = ChatTools.Registry.Keys.ToArray();
-        Assert.Equal(37, names.Length);
+        Assert.Equal(38, names.Length);
         Assert.Equal(names.Length, names.Distinct().Count());
         var tools = new ChatTools(null, null);
         var expected = tools.Available().ToArray();

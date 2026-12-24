@@ -12,7 +12,8 @@ namespace MewoDiscord.Actions;
 public static class CustomAiActionHandler
 {
     // Первое подтверждённое действие запускается в фоне и завершает поиск.
-    public static async Task<bool> TryHandleAsync(SocketUserMessage message, ulong botId, IMessage? quoted = null)
+    public static async Task<bool> TryHandleAsync(SocketUserMessage message, ulong botId, IMessage? quoted = null,
+        DiscordSocketRestClient? rest = null)
     {
         var candidates = new List<CustomAiAction>();
 
@@ -62,7 +63,7 @@ public static class CustomAiActionHandler
             }
 
             BotLogger.LogAi(BotLogger.ChatGptThreadKey, "🎯 Сработало действие «{Name}» от {User}", action.Name, message.Author.Username);
-            Start(processor, new CustomAiActionContext(message, text, action, quoted));
+            Start(processor, new CustomAiActionContext(message, text, action, quoted, rest));
 
             return true;
         }
@@ -75,25 +76,13 @@ public static class CustomAiActionHandler
         // В MentionedUsers попадает также автор цитаты.
         CustomAiActionGate.HasUserMention => DiscordMentions.ExplicitUserIds(message.Content).Any(id => id != botId),
 
-        CustomAiActionGate.HasMediaAttached => HasMedia(message) || (quoted != null && HasMedia(quoted)),
+        CustomAiActionGate.HasMediaAttached => HasMedia(message) ||
+            (quoted?.Channel.Id == message.Channel.Id && HasMedia(quoted)),
 
         _ => false
     };
 
-    internal static bool HasMedia(IMessage message)
-    {
-        foreach (var attachment in message.Attachments)
-        {
-            if (attachment.ContentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true
-                || attachment.ContentType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true)
-            {
-                return true;
-            }
-        }
-
-        return message.Embeds.Any(embed =>
-            embed.Type is EmbedType.Gifv or EmbedType.Video or EmbedType.Image || embed.Image != null);
-    }
+    internal static bool HasMedia(IMessage message) => ConversionSource.HasSource(ConversionSource.Read(message));
 
     internal static bool IsPositive(string answer)
     {

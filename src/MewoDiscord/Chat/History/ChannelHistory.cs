@@ -333,6 +333,9 @@ internal sealed partial class ChannelHistory(
                 instruction != null && item.Id == items[0].Id ? 2048 : 240)));
     }
 
+    internal bool CanConvertMessage(ulong id) =>
+        CanUseSources && id < _current && _messages.TryGetValue(id, out var row) && row?.ChannelId == channelId;
+
     internal async Task<string> ReadMessagesAsync(string[] ids)
     {
         if (ids.Length is < 1 or > 5)

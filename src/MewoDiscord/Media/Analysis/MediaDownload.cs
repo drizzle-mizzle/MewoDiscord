@@ -4,13 +4,6 @@ namespace MewoDiscord.Media.Analysis;
 
 internal static class MediaDownload
 {
-    private const int DownloadTimeoutSeconds = 120;
-
-    private static readonly HttpClient _http = new()
-    {
-        Timeout = TimeSpan.FromSeconds(DownloadTimeoutSeconds)
-    };
-
     internal static readonly HttpClient ChatHttp = new(new HttpClientHandler { AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(30)
@@ -35,9 +28,6 @@ internal static class MediaDownload
             uri.Host.EndsWith(".telesco.pe", StringComparison.Ordinal) ||
             uri.Host.EndsWith(".discordapp.net", StringComparison.Ordinal);
     }
-
-    internal static async Task<bool> DownloadAsync(string url, string path, long maxBytes)
-        => await SaveAsync(_http, url, path, maxBytes, TimeSpan.FromSeconds(DownloadTimeoutSeconds)) == null;
 
     internal static async Task<string?> SaveAsync(HttpClient client, string url, string path, long maxBytes, TimeSpan timeout,
         VideoDownloadBudget? budget = null)

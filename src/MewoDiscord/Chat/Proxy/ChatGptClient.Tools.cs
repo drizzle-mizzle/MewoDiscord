@@ -133,7 +133,7 @@ public static partial class ChatGptClient
             }
         }
 
-        if (tools.HasDraft)
+        if (tools.HasStagedAction)
         {
             return new(null);
         }

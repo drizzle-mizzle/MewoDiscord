@@ -7,7 +7,8 @@ public record CustomAiActionContext(
     SocketUserMessage Message,
     string Text,
     CustomAiAction Action,
-    IMessage? Quoted = null);
+    IMessage? Quoted = null,
+    DiscordSocketRestClient? Rest = null);
 
 // Ключи совпадают с именами файлов действий без расширения.
 public static class ActionRegistry

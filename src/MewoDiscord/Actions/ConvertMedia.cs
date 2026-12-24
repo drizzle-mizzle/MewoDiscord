@@ -63,19 +63,16 @@ public static class ConvertMedia
     public static async Task RunAsync(CustomAiActionContext context)
     {
         var message = context.Message;
-        if (FindSource(message) is { } source)
+        var source = ConversionSource.Read(message);
+        if (!ConversionSource.HasSource(source) && context.Quoted is { } quoted && quoted.Channel.Id == message.Channel.Id)
         {
-            await ExecuteAsync(message, context.Text, source, message.Id, previous: null, previousAnchorId: null);
-            return;
+            source = ConversionSource.Read(quoted);
         }
 
-        if (context.Quoted is { } quoted && FindSource(quoted) is { } quotedSource)
-        {
-            await ExecuteAsync(message, context.Text, quotedSource, quoted.Id, previous: null, previousAnchorId: null);
-        }
+        await ExecuteAsync(message, context.Text, source, context.Rest);
     }
 
-    public static async Task ContinueAsync(SocketUserMessage message, MediaSession session)
+    public static async Task ContinueAsync(SocketUserMessage message, MediaSession session, DiscordSocketRestClient? rest = null)
     {
         var text = DiscordMentions.Humanize(message.Content, message).Trim();
 
@@ -85,9 +82,9 @@ public static class ConvertMedia
         }
 
         // Ссылки на вложения Discord истекают, поэтому обновляем их по ID сообщения.
-        var holder = await ChatGptSessionHandler.FetchMessageAsync(message.Channel, session.SourceMessageId);
+        var source = await RefreshAsync(message, rest, session.SourceMessageId);
 
-        if (holder == null || FindSource(holder) is not { } source)
+        if (source == null || !ConversionSource.HasSource(source))
         {
             await ReplyAsync(message, BotEmbeds.Error(BotMessages.MediaSourceGone()));
             return;
@@ -100,97 +97,145 @@ public static class ConvertMedia
             return;
         }
 
-        await ExecuteAsync(
-            message,
-            text,
-            source,
-            session.SourceMessageId,
-            previous,
-            session.AnchorMessageId);
+        await ExecuteAsync(message, text, source, rest, previous, session.AnchorMessageId);
     }
 
-    private record MediaSource(string Url, string FileName, long Size);
+    private static async Task<ChatMedia?> RefreshAsync(SocketUserMessage request, DiscordSocketRestClient? rest, ulong id)
+    {
+        var holder = rest != null ? await ChatGptSessionHandler.FetchFreshAsync(rest, request.Channel.Id, id) :
+            await ChatGptSessionHandler.FetchMessageAsync(request.Channel, id);
+        return holder?.Id == id && holder.Channel.Id == request.Channel.Id ? ConversionSource.Read(holder) : null;
+    }
 
     internal sealed record LocalMedia(string Path, string FileName, FfmpegRunner.MediaInfo Info);
 
     private static async Task<(LocalMedia? Input, string? Error)> LoadInputAsync(
-        MediaWorkspace workspace, MediaSource source, long limit, string stem)
+        MediaWorkspace workspace, ChatMedia source, ChatMediaResolver resolver, long limit, string stem,
+        Func<bool> canProcess)
     {
-        if (source.Size > limit)
-        {
-            return (null, BotMessages.MediaTooBig(DiscordLimits.FormatSize(source.Size), DiscordLimits.FormatSize(limit)));
-        }
-
         if (workspace.Measure()?.RemainingBytes is not { } available)
         {
             return (null, BotMessages.MediaDiskUnknown());
         }
 
-        if (available <= 0 || source.Size > available)
+        if (available <= 0)
         {
             return (null, BotMessages.MediaNoRoom());
         }
 
-        var path = workspace.PathFor(stem + Path.GetExtension(source.FileName));
-        if (!await MediaDownload.DownloadAsync(source.Url, path, Math.Min(limit, available)))
+        var path = workspace.PathFor(stem);
+        var budget = new VideoDownloadBudget(Math.Min(limit, available));
+        var attempted = false;
+        await foreach (var file in ConversionSource.CandidatesAsync(source, resolver))
         {
-            return (null, BotMessages.MediaFailed());
+            if (!canProcess() || budget.Remaining <= 0)
+            {
+                break;
+            }
+
+            if (file.Size is { } size && size > limit)
+            {
+                return (null, BotMessages.MediaTooBig(DiscordLimits.FormatSize(size), DiscordLimits.FormatSize(limit)));
+            }
+
+            if (file.Size > available)
+            {
+                return (null, BotMessages.MediaNoRoom());
+            }
+
+            attempted = true;
+            var error = await MediaDownload.SaveAsync(MediaDownload.ChatHttp, file.Url, path,
+                Math.Min(budget.Remaining, file.Size ?? long.MaxValue), TimeSpan.FromSeconds(30), budget);
+            if (error == null && (file.Size == null || new FileInfo(path).Length == file.Size))
+            {
+                var name = file.AnimationPage == null ? file.Name : DiscordLimits.FileNameFromUrl(file.Url, "animation.mp4");
+                var info = await FfmpegRunner.ProbeAsync(path, restrictFormats: true);
+                return info == null ? (null, BotMessages.MediaNotReadable()) : (new LocalMedia(path, name, info), null);
+            }
+
+            MediaWorkspace.Delete(path);
+            BotLogger.Information("Не удалось скачать источник для обработки {MessageId} ({Reason})", source.MessageId, error ?? "incomplete");
         }
 
-        var info = await FfmpegRunner.ProbeAsync(path);
-        return info == null ? (null, BotMessages.MediaNotReadable()) : (new LocalMedia(path, source.FileName, info), null);
+        return (null, attempted ? BotMessages.MediaFailed() : BotMessages.MediaSourceGone());
     }
 
-    private static async Task ExecuteAsync(
+    internal static async Task<bool> ExecuteAsync(
         SocketUserMessage message,
         string text,
-        MediaSource source,
-        ulong sourceMessageId,
-        FfmpegRunner.MediaPlan? previous,
-        ulong? previousAnchorId)
+        ChatMedia source,
+        DiscordSocketRestClient? rest,
+        FfmpegRunner.MediaPlan? previous = null,
+        ulong? previousAnchorId = null,
+        Func<bool>? allowed = null,
+        bool allowCreative = true)
     {
-        using var typing = message.Channel.EnterTypingState();
-        await using var loading = LoadingReaction.ForRequest(message);
+        bool CanProcess() => allowed?.Invoke() != false;
+        if (!CanProcess())
+        {
+            return false;
+        }
 
-        var limit = UploadLimit(message);
+        using var typing = message.Channel.EnterTypingState();
+        await using var progress = new MediaProgress(message.Channel, message.Id);
+        progress.Start();
+
+        var limit = (long)DiscordLimits.UploadLimit(message, FfmpegRunner.MaxInputBytes);
 
         using var workspace = await MediaWorkspace.TryAcquireAsync(MediaWorkspace.ConvertGrace, BusyDescription);
 
         if (workspace == null)
         {
             await ReplyAsync(message, BotEmbeds.Warning(BotMessages.MediaBusy(MediaWorkspace.BusyWith)));
-            return;
+            return false;
         }
 
-        var (input, inputError) = await LoadInputAsync(workspace, source, limit, "source");
+        var resolver = new ChatMediaResolver(id => CanProcess() ? RefreshAsync(message, rest, id) : Task.FromResult<ChatMedia?>(null));
+        var (input, inputError) = await LoadInputAsync(workspace, source, resolver, Math.Min(limit, FfmpegRunner.MaxInputBytes), "source", CanProcess);
+        if (!CanProcess())
+        {
+            return false;
+        }
+
         if (input == null)
         {
             await ReplyAsync(message, BotEmbeds.Warning(inputError!));
-            return;
+            return false;
         }
 
         var (plan, planError) = await AskPlanAsync(text, input.FileName, input.Info, previous);
+        if (!CanProcess())
+        {
+            return false;
+        }
+
         if (plan == null)
         {
             await ReplyAsync(message, BotEmbeds.Error(planError!));
-            return;
+            return false;
         }
 
         if (plan.IsEmpty)
         {
+            if (!allowCreative)
+            {
+                await ReplyAsync(message, BotEmbeds.Warning(BotMessages.MediaPlanInvalid()));
+                return false;
+            }
+
             async Task<(LocalMedia? Input, string? Error)> LoadResultAsync(ulong id)
             {
-                var resultMessage = await ChatGptSessionHandler.FetchMessageAsync(message.Channel, id);
-                if (resultMessage == null || FindSource(resultMessage) is not { } current)
+                var current = await RefreshAsync(message, rest, id);
+                if (current == null)
                 {
                     return (null, BotMessages.MediaSourceGone());
                 }
 
                 MediaWorkspace.Delete(input.Path);
-                return await LoadInputAsync(workspace, current, limit, "current");
+                return await LoadInputAsync(workspace, current, resolver, Math.Min(limit, FfmpegRunner.MaxInputBytes), "current", CanProcess);
             }
 
-            var (fileName, image, error) = await PrepareForModelAsync(workspace, input, sourceMessageId, previousAnchorId, LoadResultAsync);
+            var (fileName, image, error) = await PrepareForModelAsync(workspace, input, source.MessageId, previousAnchorId, LoadResultAsync);
 
             // Освобождаем слот до запроса к модели.
             workspace.Dispose();
@@ -198,24 +243,24 @@ public static class ConvertMedia
             if (image == null)
             {
                 await ReplyAsync(message, BotEmbeds.Warning(error!));
-                return;
+                return false;
             }
 
-            if (loading != null)
-            {
-                await loading.DisposeAsync();
-            }
-
-            await HandOffToModelAsync(message, text, fileName!, image, previousAnchorId);
-            return;
+            await progress.StopAsync();
+            return await HandOffToModelAsync(message, text, fileName!, image, previousAnchorId);
         }
 
         var result = await FfmpegRunner.RunAsync(workspace, input.Path, input.FileName, plan, input.Info);
+        if (!CanProcess())
+        {
+            return false;
+        }
+
 
         if (result.FilePath == null)
         {
             await ReplyAsync(message, BotEmbeds.Error(result.Error ?? BotMessages.MediaFailed()));
-            return;
+            return false;
         }
 
         var size = new FileInfo(result.FilePath).Length;
@@ -223,7 +268,7 @@ public static class ConvertMedia
         if (size > limit)
         {
             await ReplyAsync(message, BotEmbeds.Warning(BotMessages.MediaResultTooBig(DiscordLimits.FormatSize(size))));
-            return;
+            return false;
         }
 
         var note = result.TruncatedSeconds > 0
@@ -237,7 +282,7 @@ public static class ConvertMedia
             MediaSessionStore.Remember(
                 sent.Id,
                 message.Channel.Id,
-                sourceMessageId,
+                source.MessageId,
                 MediaPlanParser.Serialize(plan),
                 previousAnchorId);
 
@@ -249,6 +294,8 @@ public static class ConvertMedia
                 ChatGptSessionStore.Rebind(chat, sent.Id);
             }
         }
+
+        return sent != null;
     }
 
     // ffprobe может сообщать ненулевую длительность одиночного кадра.
@@ -316,7 +363,7 @@ public static class ConvertMedia
     /// механической правки модель помнит прошлый кадр, и «добавь усики» ушли бы
     /// на необрезанную версию.
     /// </summary>
-    private static async Task HandOffToModelAsync(
+    private static async Task<bool> HandOffToModelAsync(
         SocketUserMessage message,
         string text,
         string fileName,
@@ -327,7 +374,7 @@ public static class ConvertMedia
 
         if (guild == null)
         {
-            return;
+            return false;
         }
 
         var anchorId = previousAnchorId ?? message.Id;
@@ -374,6 +421,8 @@ public static class ConvertMedia
                 MediaPlanParser.Serialize(new FfmpegRunner.MediaPlan()),
                 previousAnchorId);
         }
+
+        return sent != null;
     }
 
     private static string MimeOf(string fileName) => Path.GetExtension(fileName).ToLowerInvariant() switch
@@ -402,38 +451,6 @@ public static class ConvertMedia
 
         return MediaPlanParser.ParseAnswer(answer);
     }
-
-    private static MediaSource? FindSource(IMessage message)
-    {
-        foreach (var attachment in message.Attachments)
-        {
-            var isVideo = attachment.ContentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true;
-            var isImage = attachment.ContentType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true;
-
-            var isAudio = attachment.ContentType?.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) == true;
-
-            if (isVideo || isImage || isAudio)
-            {
-                return new MediaSource(attachment.Url, attachment.Filename, attachment.Size);
-            }
-        }
-
-        foreach (var embed in message.Embeds)
-        {
-            // У gifv ссылка на MP4 находится в поле video.
-            var url = embed.Video?.Url ?? embed.Image?.Url ?? embed.Thumbnail?.Url;
-
-            if (url != null)
-            {
-                return new MediaSource(url, DiscordLimits.FileNameFromUrl(url, "media.mp4", requireExtension: true), 0);
-            }
-        }
-
-        return null;
-    }
-
-    private static long UploadLimit(SocketUserMessage message) =>
-        (long)DiscordLimits.UploadLimit(message, FfmpegRunner.MaxInputBytes);
 
     private static async Task ReplyAsync(SocketUserMessage message, Embed embed) =>
         await MediaReply.SendEmbedAsync(message, embed);

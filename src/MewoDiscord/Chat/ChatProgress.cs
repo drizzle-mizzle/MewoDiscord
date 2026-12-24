@@ -33,6 +33,7 @@ internal sealed class ChatProgress : IAsyncDisposable
     private readonly Task _worker;
     private readonly SemaphoreSlim _changed = new(0);
     private int _image;
+    private int _disposed;
     private RestUserMessage? _message;
 
     internal ChatProgress(ISocketMessageChannel channel, ulong request, ulong user, ChannelClock? clock, ReportJob job, bool editing)
@@ -166,6 +167,11 @@ internal sealed class ChatProgress : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         await StopAsync();
         _stop.Dispose();
         _changed.Dispose();
