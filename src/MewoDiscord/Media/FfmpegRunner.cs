@@ -75,7 +75,8 @@ public static class FfmpegRunner
         string displayName,
         MediaPlan plan,
         MediaInfo info,
-        MediaLimits? limits = null)
+        MediaLimits? limits = null,
+        string outputStem = "result")
     {
         var format = plan.AudioOnly
             ? ResolveAudioFormat(plan.Format, info.AudioCodec)
@@ -95,7 +96,7 @@ public static class FfmpegRunner
             return new MediaResult(null, null, BotMessages.MediaInvalidRange());
         }
 
-        var outputPath = workspace.PathFor("result." + format);
+        var outputPath = workspace.PathFor(outputStem + "." + format);
         var arguments = BuildArguments(plan, info, format, inputPath, outputPath, caps, clip);
         var result = await ExecuteAsync(workspace, arguments, outputPath, displayName, format);
 

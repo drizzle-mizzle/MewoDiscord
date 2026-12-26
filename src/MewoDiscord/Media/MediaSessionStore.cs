@@ -11,10 +11,12 @@ public record MediaSession(
     ulong SourceMessageId,
     string Plan,
     DateTimeOffset UpdatedAt,
-    ulong SourceFileId = 0,
+    IReadOnlyList<ulong>? SourceFileIds = null,
     ulong BatchId = 0)
 {
     internal ulong GroupId => BatchId == 0 ? AnchorMessageId : BatchId;
+
+    internal ulong SourceFileId => SourceFileIds is { Count: > 0 } ? SourceFileIds[0] : 0;
 }
 
 public static class MediaSessionStore
@@ -55,7 +57,7 @@ public static class MediaSessionStore
     internal static HashSet<ulong> CompletedFiles(MediaSession session, ulong legacyFileId) =>
         [.. _sessions.Values.Where(item => item.GroupId == session.GroupId && item.ChannelId == session.ChannelId &&
             item.SourceMessageId == session.SourceMessageId)
-            .Select(item => item.SourceFileId == 0 ? legacyFileId : item.SourceFileId)];
+            .SelectMany(item => item.SourceFileIds ?? [legacyFileId])];
 
     public static void Remember(
         ulong anchorMessageId,
@@ -63,7 +65,7 @@ public static class MediaSessionStore
         ulong sourceMessageId,
         string plan,
         ulong? previousAnchorId = null,
-        ulong sourceFileId = 0,
+        IReadOnlyList<ulong>? sourceFileIds = null,
         ulong batchId = 0)
     {
         lock (_fileLock)
@@ -79,7 +81,7 @@ public static class MediaSessionStore
                 sourceMessageId,
                 plan,
                 DateTimeOffset.UtcNow,
-                sourceFileId,
+                sourceFileIds,
                 batchId);
 
             Evict();
@@ -120,11 +122,28 @@ public static class MediaSessionStore
             return null;
         }
 
-        ulong fileId = 0;
+        List<ulong>? fileIds = null;
         ulong batchId = 0;
-        if (parts.Length == 7 && (!ulong.TryParse(parts[5], out fileId) || !ulong.TryParse(parts[6], out batchId)))
+        if (parts.Length == 7)
         {
-            return null;
+            if (!ulong.TryParse(parts[6], out batchId))
+            {
+                return null;
+            }
+
+            if (parts[5] != "0")
+            {
+                fileIds = [];
+                foreach (var part in parts[5].Split(','))
+                {
+                    if (!ulong.TryParse(part, out var fileId) || fileId == 0)
+                    {
+                        return null;
+                    }
+
+                    fileIds.Add(fileId);
+                }
+            }
         }
 
         return new MediaSession(
@@ -133,7 +152,7 @@ public static class MediaSessionStore
             sourceId,
             parts[4],
             new DateTimeOffset(ticks, TimeSpan.Zero),
-            fileId,
+            fileIds,
             batchId);
     }
 
@@ -144,6 +163,6 @@ public static class MediaSessionStore
         session.SourceMessageId,
         session.UpdatedAt.UtcTicks.ToString(CultureInfo.InvariantCulture),
         session.Plan,
-        session.SourceFileId,
+        session.SourceFileIds == null ? "0" : string.Join(',', session.SourceFileIds),
         session.BatchId);
 }

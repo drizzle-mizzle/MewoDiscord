@@ -1,4 +1,5 @@
 using MewoDiscord.Actions;
+using MewoDiscord.DiscordUi;
 using MewoDiscord.Infrastructure;
 using MewoDiscord.Media;
 
@@ -81,14 +82,15 @@ public class MediaSessionTests
             Assert.Equal(0UL, oldResult.SourceFileId);
             Assert.Equal(new ulong[] { 70 }, MediaSessionStore.CompletedFiles(oldResult, 70));
 
-            MediaSessionStore.Remember(11, 20, 30, """{"format":"gif"}""", sourceFileId: 72, batchId: oldResult.GroupId);
-            MediaSessionStore.Remember(12, 20, 30, """{"format":"gif"}""", sourceFileId: 71, batchId: 12);
+            MediaSessionStore.Remember(11, 20, 30, """{"format":"gif"}""", sourceFileIds: [72, 73], batchId: oldResult.GroupId);
+            MediaSessionStore.Remember(12, 20, 30, """{"format":"gif"}""", sourceFileIds: [71], batchId: 12);
             MediaSessionStore.Load();
 
             var result = MediaSessionStore.FindByAnchor(11)!;
             Assert.Equal(72UL, result.SourceFileId);
+            Assert.Equal([72, 73], result.SourceFileIds);
             Assert.Equal(10UL, result.GroupId);
-            Assert.Equal(new ulong[] { 70, 72 }, MediaSessionStore.CompletedFiles(result, 70).Order());
+            Assert.Equal(new ulong[] { 70, 72, 73 }, MediaSessionStore.CompletedFiles(result, 70).Order());
         }
         finally
         {
@@ -96,6 +98,40 @@ public class MediaSessionTests
             MediaSessionStore.Load();
             state.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public void Media_ПрежняяОдиночнаяЗаписьЧитаетсяКакСписокИзОдногоФайла()
+    {
+        var session = MediaSessionStore.Parse("10\t20\t30\t0\t{}\t72\t4");
+
+        Assert.NotNull(session);
+        Assert.Equal(72UL, Assert.Single(session.SourceFileIds!));
+        Assert.Equal(4UL, session.GroupId);
+    }
+
+    [Fact]
+    public void Media_ДесятьНебольшихФайловПомещаютсяВОдноСообщение()
+    {
+        var file = new ConvertMedia.ConvertedFile("result.gif", "result.gif", 2 * 1024 * 1024, 1, 1, 0);
+        var pending = new List<ConvertMedia.ConvertedFile>();
+        for (var index = 0; index < 10; index++)
+        {
+            Assert.True(ConvertMedia.FitsUpload(pending, file));
+            pending.Add(file);
+        }
+
+        Assert.False(ConvertMedia.FitsUpload(pending, file));
+    }
+
+    [Fact]
+    public void Media_СовокупныйРазмерФайловОграниченДажеЕслиКаждыйФайлПомещается()
+    {
+        var first = new ConvertMedia.ConvertedFile("first.gif", "first.gif", 20 * 1024 * 1024, 1, 1, 0);
+        var second = first with { Bytes = DiscordLimits.MessageFileBudget - first.Bytes, Number = 2 };
+
+        Assert.True(ConvertMedia.FitsUpload([first], second));
+        Assert.False(ConvertMedia.FitsUpload([first], second with { Bytes = second.Bytes + 1 }));
     }
 
     [Fact]

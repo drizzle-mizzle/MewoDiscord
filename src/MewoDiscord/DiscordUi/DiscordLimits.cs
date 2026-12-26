@@ -8,6 +8,10 @@ namespace MewoDiscord.DiscordUi;
 /// </summary>
 internal static class DiscordLimits
 {
+    // В лимит запроса Create Message входят поля multipart и метаданные.
+    internal const long MessageFileBudget = 25 * 1024 * 1024 - 64 * 1024;
+    internal const int MessageAttachmentLimit = 10;
+
     /// <summary>
     /// Размер человеку: мегабайты с одним знаком.
     /// </summary>

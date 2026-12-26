@@ -10,19 +10,21 @@ public static class MediaReply
 {
     private const int UploadTimeoutMs = 300_000;
 
-    public static async Task<IUserMessage?> SendFileAsync(
+    internal static async Task<IUserMessage?> SendFilesAsync(
         SocketUserMessage message,
-        string path,
-        string fileName,
+        IReadOnlyList<(string Path, string Name)> files,
         string? text = null)
     {
-        await using var stream = File.OpenRead(path);
-        using var attachment = new FileAttachment(stream, fileName);
-
+        var attachments = new List<FileAttachment>(files.Count);
         try
         {
+            foreach (var file in files)
+            {
+                attachments.Add(new FileAttachment(file.Path, file.Name));
+            }
+
             return await message.Channel.SendFilesAsync(
-                [attachment],
+                attachments,
                 text: text,
                 allowedMentions: AllowedMentions.None,
                 messageReference: new MessageReference(message.Id, failIfNotExists: false),
@@ -30,8 +32,15 @@ public static class MediaReply
         }
         catch (Exception ex)
         {
-            BotLogger.ReportFailure(FailureKind.Delivery, "Не удалось отправить файл для сообщения {Id} ({ErrorType})", message.Id, ex.GetType().Name);
+            BotLogger.ReportFailure(FailureKind.Delivery, "Не удалось отправить файлы для сообщения {Id} ({ErrorType})", message.Id, ex.GetType().Name);
             return null;
+        }
+        finally
+        {
+            foreach (var attachment in attachments)
+            {
+                attachment.Dispose();
+            }
         }
     }
 
