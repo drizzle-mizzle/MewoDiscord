@@ -441,6 +441,14 @@ public static class BotMessages
 
     public static string MediaProcessing() => Format(nameof(MediaProcessing));
 
+    public static string MediaBatchFile(int number, int count) =>
+        Format(nameof(MediaBatchFile), ("{number}", number.ToString()), ("{count}", count.ToString()));
+
+    public static string MediaBatchFailed(int sent, int total) =>
+        Format(nameof(MediaBatchFailed), ("{sent}", sent.ToString()), ("{total}", total.ToString()));
+
+    public static string MediaNoRemaining() => Format(nameof(MediaNoRemaining));
+
     public static string MediaDiskUnknown() =>
         Format(nameof(MediaDiskUnknown));
 

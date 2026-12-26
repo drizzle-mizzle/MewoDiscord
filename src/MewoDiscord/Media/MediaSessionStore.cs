@@ -10,7 +10,12 @@ public record MediaSession(
     ulong ChannelId,
     ulong SourceMessageId,
     string Plan,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    ulong SourceFileId = 0,
+    ulong BatchId = 0)
+{
+    internal ulong GroupId => BatchId == 0 ? AnchorMessageId : BatchId;
+}
 
 public static class MediaSessionStore
 {
@@ -47,38 +52,51 @@ public static class MediaSessionStore
 
     public static MediaSession? FindByAnchor(ulong messageId) => _sessions.GetValueOrDefault(messageId);
 
+    internal static HashSet<ulong> CompletedFiles(MediaSession session, ulong legacyFileId) =>
+        [.. _sessions.Values.Where(item => item.GroupId == session.GroupId && item.ChannelId == session.ChannelId &&
+            item.SourceMessageId == session.SourceMessageId)
+            .Select(item => item.SourceFileId == 0 ? legacyFileId : item.SourceFileId)];
+
     public static void Remember(
         ulong anchorMessageId,
         ulong channelId,
         ulong sourceMessageId,
         string plan,
-        ulong? previousAnchorId = null)
+        ulong? previousAnchorId = null,
+        ulong sourceFileId = 0,
+        ulong batchId = 0)
     {
-        if (previousAnchorId != null)
+        lock (_fileLock)
         {
-            _sessions.TryRemove(previousAnchorId.Value, out _);
+            if (previousAnchorId != null)
+            {
+                _sessions.TryRemove(previousAnchorId.Value, out _);
+            }
+
+            _sessions[anchorMessageId] = new MediaSession(
+                anchorMessageId,
+                channelId,
+                sourceMessageId,
+                plan,
+                DateTimeOffset.UtcNow,
+                sourceFileId,
+                batchId);
+
+            Evict();
+            StateFiles.WriteAtomic(FilePath, _sessions.Values.Select(Format), "БД медиа-сессий");
         }
-
-        _sessions[anchorMessageId] = new MediaSession(
-            anchorMessageId,
-            channelId,
-            sourceMessageId,
-            plan,
-            DateTimeOffset.UtcNow);
-
-        Evict();
-        Save();
     }
 
     private static void Evict()
     {
         while (_sessions.Count > MaxSessions)
         {
-            var oldest = _sessions.Values.MinBy(session => session.UpdatedAt);
-
-            if (oldest == null || !_sessions.TryRemove(oldest.AnchorMessageId, out _))
+            // Результаты одной обработки вытесняем вместе, чтобы не потерять часть уже отправленных файлов.
+            var oldest = _sessions.Values.GroupBy(session => session.GroupId)
+                .MinBy(group => group.Max(session => session.UpdatedAt))!;
+            foreach (var session in oldest)
             {
-                return;
+                _sessions.TryRemove(session.AnchorMessageId, out _);
             }
         }
     }
@@ -88,9 +106,10 @@ public static class MediaSessionStore
 
     internal static MediaSession? Parse(string line)
     {
-        var parts = line.Split('\t', 5);
+        var parts = line.Split('\t', 7);
 
         if (parts.Length < 5
+            || parts.Length == 6
             || !ulong.TryParse(parts[0], out var anchorId)
             || !ulong.TryParse(parts[1], out var channelId)
             || !ulong.TryParse(parts[2], out var sourceId)
@@ -101,12 +120,21 @@ public static class MediaSessionStore
             return null;
         }
 
+        ulong fileId = 0;
+        ulong batchId = 0;
+        if (parts.Length == 7 && (!ulong.TryParse(parts[5], out fileId) || !ulong.TryParse(parts[6], out batchId)))
+        {
+            return null;
+        }
+
         return new MediaSession(
             anchorId,
             channelId,
             sourceId,
             parts[4],
-            new DateTimeOffset(ticks, TimeSpan.Zero));
+            new DateTimeOffset(ticks, TimeSpan.Zero),
+            fileId,
+            batchId);
     }
 
     internal static string Format(MediaSession session) => string.Join(
@@ -115,13 +143,7 @@ public static class MediaSessionStore
         session.ChannelId,
         session.SourceMessageId,
         session.UpdatedAt.UtcTicks.ToString(CultureInfo.InvariantCulture),
-        session.Plan);
-
-    private static void Save()
-    {
-        lock (_fileLock)
-        {
-            StateFiles.WriteAtomic(FilePath, _sessions.Values.Select(Format), "БД медиа-сессий");
-        }
-    }
+        session.Plan,
+        session.SourceFileId,
+        session.BatchId);
 }

@@ -1,9 +1,11 @@
 using MewoDiscord.Actions;
+using MewoDiscord.Infrastructure;
 using MewoDiscord.Media;
 
 namespace MewoDiscord.Tests.Media;
 
 [Trait("Category", "Offline")]
+[Collection("state-directory")]
 public class MediaSessionTests
 {
     [Fact]
@@ -63,6 +65,37 @@ public class MediaSessionTests
         Assert.Equal(session.SourceMessageId, restored.SourceMessageId);
         Assert.Equal(session.Plan, restored.Plan);
         Assert.Equal(session.UpdatedAt, restored.UpdatedAt);
+    }
+
+    [Fact]
+    public void Media_ПослеПерезапускаРезультатыТойЖеСерииИсключаютсяИзПродолжения()
+    {
+        var originalState = AppConfig.StateDirectory;
+        var state = Directory.CreateTempSubdirectory();
+        try
+        {
+            AppConfig.StateDirectory = state.FullName;
+            File.WriteAllText(Path.Combine(state.FullName, "media_sessions.txt"), "10\t20\t30\t0\t{\"format\":\"gif\"}\n");
+            MediaSessionStore.Load();
+            var oldResult = MediaSessionStore.FindByAnchor(10)!;
+            Assert.Equal(0UL, oldResult.SourceFileId);
+            Assert.Equal(new ulong[] { 70 }, MediaSessionStore.CompletedFiles(oldResult, 70));
+
+            MediaSessionStore.Remember(11, 20, 30, """{"format":"gif"}""", sourceFileId: 72, batchId: oldResult.GroupId);
+            MediaSessionStore.Remember(12, 20, 30, """{"format":"gif"}""", sourceFileId: 71, batchId: 12);
+            MediaSessionStore.Load();
+
+            var result = MediaSessionStore.FindByAnchor(11)!;
+            Assert.Equal(72UL, result.SourceFileId);
+            Assert.Equal(10UL, result.GroupId);
+            Assert.Equal(new ulong[] { 70, 72 }, MediaSessionStore.CompletedFiles(result, 70).Order());
+        }
+        finally
+        {
+            AppConfig.StateDirectory = originalState;
+            MediaSessionStore.Load();
+            state.Delete(recursive: true);
+        }
     }
 
     [Fact]

@@ -7,6 +7,8 @@ namespace MewoDiscord.Actions;
 
 internal static partial class ConversionSource
 {
+    internal const int MaxFiles = 10;
+
     internal static ChatMedia Read(IMessage message) =>
         WithLinks(ChatMedia.Read(message), message.Content);
 
@@ -41,23 +43,12 @@ internal static partial class ConversionSource
             Path.GetExtension(file.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".mp3" or ".m4a"
                 or ".opus" or ".ogg" or ".avif" or ".wav" or ".flac" or ".mov" or ".mkv" or ".avi"));
 
-    internal static async IAsyncEnumerable<ChatMediaFile> CandidatesAsync(ChatMedia media, ChatMediaResolver resolver)
-    {
-        var selected = (await resolver.CollectAsync(media, quoted: true, allowVideo: true, accept: IsFile))
-            .FirstOrDefault(file => IsFile(file) && file.Available);
-        if (selected == null)
-        {
-            yield break;
-        }
+    internal static async Task<ChatMediaFile[]> FilesAsync(ChatMedia media, ChatMediaResolver resolver) =>
+        [.. (await resolver.CollectAsync(media, quoted: true, allowVideo: true, accept: IsFile))
+            .Where(IsFile).DistinctBy(file => file.Id).Take(MaxFiles)];
 
-        await foreach (var candidate in resolver.CandidatesAsync(media.MessageId, selected, quoted: true))
-        {
-            if (IsFile(candidate) && candidate.Available)
-            {
-                yield return candidate;
-            }
-        }
-    }
+    internal static ChatMediaFile? FirstFile(IReadOnlyList<ChatMediaFile> files) =>
+        files.FirstOrDefault(file => file.Available) ?? (files.Count == 0 ? null : files[0]);
 
     [GeneratedRegex(@"https://[^\s<>]+", RegexOptions.IgnoreCase, 100)]
     private static partial Regex Urls();

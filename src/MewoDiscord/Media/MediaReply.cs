@@ -31,7 +31,6 @@ public static class MediaReply
         catch (Exception ex)
         {
             BotLogger.ReportFailure(FailureKind.Delivery, "Не удалось отправить файл для сообщения {Id} ({ErrorType})", message.Id, ex.GetType().Name);
-            await SendEmbedAsync(message, BotEmbeds.Error(BotMessages.MediaDeliveryFailed()));
             return null;
         }
     }

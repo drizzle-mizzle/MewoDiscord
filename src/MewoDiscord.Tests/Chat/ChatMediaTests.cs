@@ -4,6 +4,7 @@ using MewoDiscord.Actions;
 using MewoDiscord.Chat;
 using MewoDiscord.Chat.Proxy;
 using MewoDiscord.Infrastructure;
+using MewoDiscord.Media;
 using MewoDiscord.Media.Analysis;
 using MewoDiscord.Posts;
 using MediaDownload = MewoDiscord.Media.Analysis.MediaDownload;
@@ -39,9 +40,39 @@ public class ChatMediaTests
         var source = Gallery(Clip);
         Assert.True(ConversionSource.HasSource(source));
         var resolver = new ChatMediaResolver(_ => throw new InvalidOperationException(), _ => throw new InvalidOperationException());
-        await using var candidates = ConversionSource.CandidatesAsync(source, resolver).GetAsyncEnumerator();
-        Assert.True(await candidates.MoveNextAsync());
-        Assert.Equal(Clip, candidates.Current.Url);
+        Assert.Equal(Clip, Assert.Single(await ConversionSource.FilesAsync(source, resolver)).Url);
+    }
+
+    [Fact]
+    public async Task КонвертацияВыбираетВсеДесятьРоликовКарточкиПоПорядку()
+    {
+        var urls = Enumerable.Range(77, 10).Select(id =>
+            $"https://cdn.discordapp.com/attachments/42/{id}/clip.mp4").ToArray();
+        var source = Gallery(urls);
+        var resolver = new ChatMediaResolver(_ => throw new InvalidOperationException(), _ => throw new InvalidOperationException());
+        var files = await ConversionSource.FilesAsync(source, resolver);
+        var (Plan, Error, Files) = MediaPlanParser.ParseAnswer("""{"format":"gif","files":"all"}""");
+
+        Assert.Equal("gif", Plan?.Format);
+        Assert.Equal(urls, ConvertMedia.SelectFiles(files, Files, files[0], new HashSet<ulong>()).Select(file => file.Url));
+    }
+
+    [Fact]
+    public async Task ПродолжениеГалереиПропускаетОтправленныеФайлыПослеОбновленияПодписи()
+    {
+        const string second = "https://cdn.discordapp.com/attachments/42/78/second.mp4";
+        const string third = "https://cdn.discordapp.com/attachments/42/79/third.mp4";
+        var source = Gallery(Clip + "?new", second + "?new", third + "?new");
+        var resolver = new ChatMediaResolver(_ => throw new InvalidOperationException(), _ => throw new InvalidOperationException());
+        var files = await ConversionSource.FilesAsync(source, resolver);
+        var previous = new FfmpegRunner.MediaPlan("gif", Width: 480);
+        var (Plan, Error, Files) = MediaPlanParser.ParseAnswer("""{"files":"remaining"}""", previous);
+
+        Assert.Equal(previous, Plan);
+        Assert.Equal(second + "?new", Assert.Single(
+            ConvertMedia.SelectFiles(files, Files, files[2], new HashSet<ulong> { 77, 79 })).Url);
+        Assert.Equal(third + "?new", Assert.Single(
+            ConvertMedia.SelectFiles(files, MediaPlanParser.Selection.Single, files[2], new HashSet<ulong>())).Url);
     }
 
     [Fact]
@@ -51,7 +82,8 @@ public class ChatMediaTests
         var resolver = new ChatMediaResolver(_ => Task.FromResult<ChatMedia?>(Gallery(Clip + "?new")),
             _ => Task.FromResult<IReadOnlyList<SocialMedia>>([new(Original, true, null)]));
         var urls = new List<string>();
-        await foreach (var file in ConversionSource.CandidatesAsync(source, resolver))
+        var selected = Assert.Single(await ConversionSource.FilesAsync(source, resolver));
+        await foreach (var file in resolver.CandidatesAsync(source.MessageId, selected, quoted: true))
         {
             urls.Add(file.Url);
         }
@@ -73,13 +105,7 @@ public class ChatMediaTests
             lookups++;
             return Task.FromResult<IReadOnlyList<SocialMedia>>([new(video, true, null)]);
         });
-        var urls = new List<string>();
-        await foreach (var file in ConversionSource.CandidatesAsync(source, resolver))
-        {
-            urls.Add(file.Url);
-        }
-
-        Assert.Equal([video], urls);
+        Assert.Equal(video, Assert.Single(await ConversionSource.FilesAsync(source, resolver)).Url);
         Assert.Equal(1, lookups);
     }
 
@@ -89,10 +115,7 @@ public class ChatMediaTests
         var media = ChatMedia.Read(1, [], [new EmbedBuilder().WithUrl(Post)
             .WithThumbnailUrl("https://pbs.twimg.com/thumb.jpg").Build()], []);
         var resolver = new ChatMediaResolver(_ => Task.FromResult<ChatMedia?>(media), _ => Task.FromResult<IReadOnlyList<SocialMedia>>([]));
-        await foreach (var _ in ConversionSource.CandidatesAsync(media, resolver))
-        {
-            Assert.Fail("Миниатюра не является оригиналом видео.");
-        }
+        Assert.Empty(await ConversionSource.FilesAsync(media, resolver));
     }
 
     [Theory]
@@ -504,9 +527,14 @@ public class ChatMediaTests
         }
     }
 
-    private static ChatMedia Gallery(string url)
+    private static ChatMedia Gallery(params string[] urls)
     {
-        var gallery = new MediaGalleryBuilder().AddItem(new MediaGalleryItemProperties(new UnfurledMediaItemProperties(url)));
+        var gallery = new MediaGalleryBuilder();
+        foreach (var url in urls)
+        {
+            gallery.AddItem(new MediaGalleryItemProperties(new UnfurledMediaItemProperties(url)));
+        }
+
         var container = new ContainerBuilder().AddComponent(new TextDisplayBuilder().WithContent($"### [@artist]({Post})"))
             .AddComponent(gallery);
         return ChatMedia.Read(1, [], [], new ComponentBuilderV2().AddComponent(container).Build().Components);

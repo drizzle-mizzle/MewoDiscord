@@ -7,16 +7,24 @@ namespace MewoDiscord.Media;
 
 public static class MediaPlanParser
 {
+    internal enum Selection
+    {
+        Single,
+        All,
+        Remaining
+    }
+
     internal const string PromptHeader =
         """
         Ты переводишь просьбу пользователя в план операции над медиафайлом.
         Ответь строго одним объектом JSON, без пояснений и без markdown.
         """;
 
-    public static FfmpegRunner.MediaPlan? Parse(string answer) => Parse(answer, requireOperation: false);
+    public static FfmpegRunner.MediaPlan? Parse(string answer) => Parse(answer, request: false, out _);
 
-    private static FfmpegRunner.MediaPlan? Parse(string answer, bool requireOperation)
+    private static FfmpegRunner.MediaPlan? Parse(string answer, bool request, out Selection selection)
     {
+        selection = Selection.Single;
         var json = answer.Trim();
 
         if (json.StartsWith("```", StringComparison.Ordinal) && json.EndsWith("```", StringComparison.Ordinal) && json.Length >= 6)
@@ -34,10 +42,21 @@ public static class MediaPlanParser
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Any(
-                field => field.Name is not ("format" or "start" or "end" or "crop" or "width" or "fps" or "audio")))
+            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Any(field =>
+                field.Name is not ("format" or "start" or "end" or "crop" or "width" or "fps" or "audio") &&
+                (!request || field.Name != "files")))
             {
                 return null;
+            }
+
+            if (request && root.TryGetProperty("files", out var files))
+            {
+                selection = files.ValueKind == JsonValueKind.String ? files.GetString() switch
+                {
+                    "all" => Selection.All,
+                    "remaining" => Selection.Remaining,
+                    _ => throw new JsonException()
+                } : throw new JsonException();
             }
 
             FfmpegRunner.CropBox? crop = null;
@@ -83,7 +102,7 @@ public static class MediaPlanParser
                 ReadBool(root, "audio"));
 
             // Только явный {} разрешает генерацию изображения.
-            if (requireOperation && plan.IsEmpty && root.EnumerateObject().Any())
+            if (request && plan.IsEmpty && root.EnumerateObject().Any(field => field.Name != "files"))
             {
                 return null;
             }
@@ -96,15 +115,29 @@ public static class MediaPlanParser
         }
     }
 
-    internal static (FfmpegRunner.MediaPlan? Plan, string? Error) ParseAnswer(string? answer)
+    internal static (FfmpegRunner.MediaPlan? Plan, string? Error, Selection Files) ParseAnswer(
+        string? answer, FfmpegRunner.MediaPlan? previous = null)
     {
         if (string.IsNullOrWhiteSpace(answer))
         {
-            return (null, BotMessages.MediaPlanFailed());
+            return (null, BotMessages.MediaPlanFailed(), Selection.Single);
         }
 
-        var plan = Parse(answer, requireOperation: true);
-        return plan == null ? (null, BotMessages.MediaPlanInvalid()) : (plan, null);
+        var plan = Parse(answer, request: true, out var selection);
+        if (selection != Selection.Single && plan != null)
+        {
+            if (plan.IsEmpty)
+            {
+                plan = previous;
+            }
+
+            if (plan?.IsEmpty != false || selection == Selection.Remaining && previous?.IsEmpty != false)
+            {
+                plan = null;
+            }
+        }
+
+        return (plan, plan == null ? BotMessages.MediaPlanInvalid() : null, selection);
     }
 
     // JSON экранирует табуляции и переводы строк, разделяющие записи медиа-сессий.

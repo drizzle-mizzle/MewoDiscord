@@ -199,7 +199,7 @@ internal sealed partial class ChatTools
             static t => t.InspectionAccess, static (t, a) => t.InspectImagesAsync(a), inReview: true);
 
         Add("convert_media", ToolGroup.Media, ToolEffect.Stage,
-            "Run local file processing only when requested. Converts format (including GIF), trims, crops, resizes, extracts audio or a frame. The bot downloads the original and delivers the result. Source: current, reply, or a message ID already read in this channel. Omit source for the current attachment/link or the quoted media. Never pass URLs as arguments.",
+            "Run local file processing only when requested. Converts format (including GIF), trims, crops, resizes, extracts audio or a frame. The bot downloads the originals and handles all files in a gallery when the user asks for all. Source: current, reply, or a message ID already read in this channel. Omit source for the current attachment/link or the quoted media. Never pass URLs as arguments.",
             """{"type":"object","properties":{"source":{"type":"string","maxLength":20}},"additionalProperties":false}""",
             static t => t.ConversionAccess, static (t, a) => t.ConvertAsync(a.Get("source")), needsHistory: false);
 

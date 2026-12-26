@@ -46,6 +46,9 @@ public static class ConvertMedia
         "fps" — частота кадров результата (число).
 
         Клади в объект только то, о чём просили.
+        По умолчанию обрабатываем один файл. Если пользователь просит обработать все
+        файлы, ролики или гифки из галереи или сообщения, добавь "files":"all" и укажи
+        операцию, которую нужно выполнить для каждого файла.
         Если просьба не сводится к семи операциям выше — ответь пустым объектом: {}
         Пустой объект здесь нормальный ответ, а не признание ошибки: такую просьбу
         выполнит другой механизм. Не пытайся подобрать похожую операцию из списка.
@@ -58,6 +61,11 @@ public static class ConvertMedia
         Верни ПОЛНЫЙ новый план относительно ИСХОДНОГО файла, а не разницу.
         Слова вроде «ещё», «сильнее», «чуть больше» считай от того, что получилось
         по применённому плану: проценты бери от его размеров, а не от исходных.
+        Если просят так же обработать оставшиеся файлы из исходной галереи
+        (например «ты только первую сделал, остальные давай»), верни {"files":"remaining"}.
+        Код возьмёт предыдущий план и пропустит уже отправленные файлы. Если для
+        оставшихся файлов просят другую операцию, также укажи полный план для неё.
+        Для «сделай так же со всеми» верни {"files":"all"}.
         """;
 
     public static async Task RunAsync(CustomAiActionContext context)
@@ -90,14 +98,7 @@ public static class ConvertMedia
             return;
         }
 
-        var previous = MediaPlanParser.Parse(session.Plan);
-        if (previous == null)
-        {
-            await ReplyAsync(message, BotEmbeds.Error(BotMessages.MediaPlanInvalid()));
-            return;
-        }
-
-        await ExecuteAsync(message, text, source, rest, previous, session.AnchorMessageId);
+        await ExecuteAsync(message, text, source, rest, session);
     }
 
     private static async Task<ChatMedia?> RefreshAsync(SocketUserMessage request, DiscordSocketRestClient? rest, ulong id)
@@ -110,8 +111,8 @@ public static class ConvertMedia
     internal sealed record LocalMedia(string Path, string FileName, FfmpegRunner.MediaInfo Info);
 
     private static async Task<(LocalMedia? Input, string? Error)> LoadInputAsync(
-        MediaWorkspace workspace, ChatMedia source, ChatMediaResolver resolver, long limit, string stem,
-        Func<bool> canProcess)
+        MediaWorkspace workspace, ulong sourceId, ChatMediaFile selected, ChatMediaResolver resolver, long limit,
+        string stem, Func<bool> canProcess)
     {
         if (workspace.Measure()?.RemainingBytes is not { } available)
         {
@@ -126,11 +127,16 @@ public static class ConvertMedia
         var path = workspace.PathFor(stem);
         var budget = new VideoDownloadBudget(Math.Min(limit, available));
         var attempted = false;
-        await foreach (var file in ConversionSource.CandidatesAsync(source, resolver))
+        await foreach (var file in resolver.CandidatesAsync(sourceId, selected, quoted: true))
         {
             if (!canProcess() || budget.Remaining <= 0)
             {
                 break;
+            }
+
+            if (!file.Available || !ConversionSource.IsFile(file))
+            {
+                continue;
             }
 
             if (file.Size is { } size && size > limit)
@@ -154,7 +160,8 @@ public static class ConvertMedia
             }
 
             MediaWorkspace.Delete(path);
-            BotLogger.Information("Не удалось скачать источник для обработки {MessageId} ({Reason})", source.MessageId, error ?? "incomplete");
+            BotLogger.Information("Не удалось скачать файл {FileId} для обработки сообщения {MessageId} ({Reason})",
+                selected.Id, sourceId, error ?? "incomplete");
         }
 
         return (null, attempted ? BotMessages.MediaFailed() : BotMessages.MediaSourceGone());
@@ -165,14 +172,20 @@ public static class ConvertMedia
         string text,
         ChatMedia source,
         DiscordSocketRestClient? rest,
-        FfmpegRunner.MediaPlan? previous = null,
-        ulong? previousAnchorId = null,
+        MediaSession? session = null,
         Func<bool>? allowed = null,
         bool allowCreative = true)
     {
         bool CanProcess() => allowed?.Invoke() != false;
         if (!CanProcess())
         {
+            return false;
+        }
+
+        var previous = session == null ? null : MediaPlanParser.Parse(session.Plan);
+        if (session != null && previous == null)
+        {
+            await ReplyAsync(message, BotEmbeds.Error(BotMessages.MediaPlanInvalid()));
             return false;
         }
 
@@ -191,19 +204,32 @@ public static class ConvertMedia
         }
 
         var resolver = new ChatMediaResolver(id => CanProcess() ? RefreshAsync(message, rest, id) : Task.FromResult<ChatMedia?>(null));
-        var (input, inputError) = await LoadInputAsync(workspace, source, resolver, Math.Min(limit, FfmpegRunner.MaxInputBytes), "source", CanProcess);
+        var files = await ConversionSource.FilesAsync(source, resolver);
         if (!CanProcess())
         {
             return false;
         }
 
-        if (input == null)
+        if (files.Length == 0)
         {
-            await ReplyAsync(message, BotEmbeds.Warning(inputError!));
+            await ReplyAsync(message, BotEmbeds.Warning(BotMessages.MediaSourceGone()));
             return false;
         }
 
-        var (plan, planError) = await AskPlanAsync(text, input.FileName, input.Info, previous);
+        var first = ConversionSource.FirstFile(files)!;
+        var selectedFile = session is { SourceFileId: not 0 }
+            ? files.FirstOrDefault(file => file.Id == session.SourceFileId)
+            : first;
+        var inputLimit = Math.Min(limit, FfmpegRunner.MaxInputBytes);
+        var (input, inputError) = selectedFile == null
+            ? (null, BotMessages.MediaSourceGone())
+            : await LoadInputAsync(workspace, source.MessageId, selectedFile, resolver, inputLimit, "source", CanProcess);
+        if (!CanProcess())
+        {
+            return false;
+        }
+
+        var (plan, planError, selection) = await AskPlanAsync(text, selectedFile, input?.Info, files.Length, previous);
         if (!CanProcess())
         {
             return false;
@@ -212,6 +238,12 @@ public static class ConvertMedia
         if (plan == null)
         {
             await ReplyAsync(message, BotEmbeds.Error(planError!));
+            return false;
+        }
+
+        if (selection == MediaPlanParser.Selection.Single && input == null)
+        {
+            await ReplyAsync(message, BotEmbeds.Warning(inputError!));
             return false;
         }
 
@@ -231,11 +263,14 @@ public static class ConvertMedia
                     return (null, BotMessages.MediaSourceGone());
                 }
 
-                MediaWorkspace.Delete(input.Path);
-                return await LoadInputAsync(workspace, current, resolver, Math.Min(limit, FfmpegRunner.MaxInputBytes), "current", CanProcess);
+                MediaWorkspace.Delete(input!.Path);
+                var file = ConversionSource.FirstFile(await ConversionSource.FilesAsync(current, resolver));
+                return file == null ? (null, BotMessages.MediaSourceGone()) :
+                    await LoadInputAsync(workspace, id, file, resolver, inputLimit, "current", CanProcess);
             }
 
-            var (fileName, image, error) = await PrepareForModelAsync(workspace, input, source.MessageId, previousAnchorId, LoadResultAsync);
+            var anchor = session?.AnchorMessageId;
+            var (fileName, image, error) = await PrepareForModelAsync(workspace, input!, source.MessageId, anchor, LoadResultAsync);
 
             // Освобождаем слот до запроса к модели.
             workspace.Dispose();
@@ -247,44 +282,61 @@ public static class ConvertMedia
             }
 
             await progress.StopAsync();
-            return await HandOffToModelAsync(message, text, fileName!, image, previousAnchorId);
+            return await HandOffToModelAsync(message, text, fileName!, image, anchor, preserveAnchor: files.Length > 1);
         }
 
-        var result = await FfmpegRunner.RunAsync(workspace, input.Path, input.FileName, plan, input.Info);
-        if (!CanProcess())
+        var completed = selection == MediaPlanParser.Selection.Remaining
+            ? MediaSessionStore.CompletedFiles(session!, first.Id)
+            : [];
+        var targets = SelectFiles(files, selection, selectedFile, completed);
+        if (targets.Length == 0)
         {
+            await ReplyAsync(message, BotEmbeds.Info(BotMessages.MediaNoRemaining()));
             return false;
         }
 
-
-        if (result.FilePath == null)
+        var reuseInput = targets[0] == selectedFile;
+        if (input != null && !reuseInput)
         {
-            await ReplyAsync(message, BotEmbeds.Error(result.Error ?? BotMessages.MediaFailed()));
-            return false;
+            MediaWorkspace.Delete(input.Path);
         }
 
-        var size = new FileInfo(result.FilePath).Length;
-
-        if (size > limit)
+        var errors = new List<string>();
+        var sentCount = 0;
+        var previousAnchorId = selection == MediaPlanParser.Selection.Single ? session?.AnchorMessageId : null;
+        var batchId = session?.GroupId ?? message.Id;
+        foreach (var file in targets)
         {
-            await ReplyAsync(message, BotEmbeds.Warning(BotMessages.MediaResultTooBig(DiscordLimits.FormatSize(size))));
-            return false;
-        }
+            if (!CanProcess())
+            {
+                return false;
+            }
 
-        var note = result.TruncatedSeconds > 0
-            ? BotMessages.MediaTruncated(DiscordLimits.FormatDuration(result.TruncatedSeconds))
-            : null;
+            var (local, error) = reuseInput && file == selectedFile
+                ? (input, inputError)
+                : await LoadInputAsync(workspace, source.MessageId, file, resolver, inputLimit, $"source-{file.Id}", CanProcess);
+            var number = Array.IndexOf(files, file) + 1;
+            IUserMessage? sent = null;
+            if (local != null)
+            {
+                (sent, error) = await EncodeAndSendAsync(workspace, message, local, plan, limit, files.Length, number, CanProcess);
+                MediaWorkspace.Delete(local.Path);
+            }
 
-        var sent = await MediaReply.SendFileAsync(message, result.FilePath, result.FileName!, note);
+            if (sent == null)
+            {
+                if (!CanProcess())
+                {
+                    return false;
+                }
 
-        if (sent != null)
-        {
-            MediaSessionStore.Remember(
-                sent.Id,
-                message.Channel.Id,
-                source.MessageId,
-                MediaPlanParser.Serialize(plan),
-                previousAnchorId);
+                errors.Add(targets.Length == 1 ? error! : $"№{number} — {error}");
+                continue;
+            }
+
+            sentCount++;
+            MediaSessionStore.Remember(sent.Id, message.Channel.Id, source.MessageId, MediaPlanParser.Serialize(plan),
+                files.Length == 1 ? previousAnchorId : null, file.Id, batchId);
 
             // Следующий ответ должен продолжить и связанную с файлом сессию ChatGPT.
             if (previousAnchorId != null
@@ -295,7 +347,71 @@ public static class ConvertMedia
             }
         }
 
-        return sent != null;
+        if (errors.Count > 0 && CanProcess())
+        {
+            var notice = targets.Length == 1 ? errors[0] :
+                BotMessages.MediaBatchFailed(sentCount, targets.Length) + "\n" + string.Join('\n', errors);
+            await ReplyAsync(message, BotEmbeds.Warning(notice));
+        }
+
+        return sentCount > 0;
+    }
+
+    internal static ChatMediaFile[] SelectFiles(ChatMediaFile[] files, MediaPlanParser.Selection selection,
+        ChatMediaFile? single, IReadOnlySet<ulong> completed) => selection switch
+        {
+            MediaPlanParser.Selection.All => files,
+            MediaPlanParser.Selection.Remaining => [.. files.Where(file => !completed.Contains(file.Id))],
+            _ => single == null ? [] : [single]
+        };
+
+    private static async Task<(IUserMessage? Sent, string? Error)> EncodeAndSendAsync(MediaWorkspace workspace,
+        SocketUserMessage message, LocalMedia input, FfmpegRunner.MediaPlan plan, long limit, int count,
+        int number, Func<bool> canProcess)
+    {
+        if (!canProcess())
+        {
+            return (null, null);
+        }
+
+        var result = await FfmpegRunner.RunAsync(workspace, input.Path, input.FileName, plan, input.Info);
+        if (result.FilePath == null)
+        {
+            return (null, result.Error ?? BotMessages.MediaFailed());
+        }
+
+        try
+        {
+            if (!canProcess())
+            {
+                return (null, null);
+            }
+
+            var size = new FileInfo(result.FilePath).Length;
+            if (size > limit)
+            {
+                return (null, BotMessages.MediaResultTooBig(DiscordLimits.FormatSize(size)));
+            }
+
+            var notes = new List<string>();
+            if (count > 1)
+            {
+                notes.Add(BotMessages.MediaBatchFile(number, count));
+            }
+
+            if (result.TruncatedSeconds > 0)
+            {
+                notes.Add(BotMessages.MediaTruncated(DiscordLimits.FormatDuration(result.TruncatedSeconds)));
+            }
+
+            var sent = await MediaReply.SendFileAsync(message, result.FilePath, result.FileName!,
+                notes.Count == 0 ? null : string.Join('\n', notes));
+            return sent == null ? (null, BotMessages.MediaDeliveryFailed()) : (sent, null);
+        }
+        finally
+        {
+            MediaWorkspace.Delete(result.FilePath);
+        }
     }
 
     // ffprobe может сообщать ненулевую длительность одиночного кадра.
@@ -368,7 +484,8 @@ public static class ConvertMedia
         string text,
         string fileName,
         byte[] image,
-        ulong? previousAnchorId)
+        ulong? previousAnchorId,
+        bool preserveAnchor)
     {
         var guild = (message.Channel as SocketGuildChannel)?.Guild;
 
@@ -419,7 +536,7 @@ public static class ConvertMedia
                 message.Channel.Id,
                 sent.Id,
                 MediaPlanParser.Serialize(new FfmpegRunner.MediaPlan()),
-                previousAnchorId);
+                preserveAnchor ? null : previousAnchorId);
         }
 
         return sent != null;
@@ -433,23 +550,25 @@ public static class ConvertMedia
         _ => "image/jpeg"
     };
 
-    private static async Task<(FfmpegRunner.MediaPlan? Plan, string? Error)> AskPlanAsync(
+    private static async Task<(FfmpegRunner.MediaPlan? Plan, string? Error, MediaPlanParser.Selection Files)> AskPlanAsync(
         string text,
-        string fileName,
-        FfmpegRunner.MediaInfo info,
+        ChatMediaFile? file,
+        FfmpegRunner.MediaInfo? info,
+        int fileCount,
         FfmpegRunner.MediaPlan? previous)
     {
         var refine = previous == null || previous.IsEmpty
             ? string.Empty
             : "\n\n" + RefinePrompt.Replace("{{plan}}", MediaPlanParser.Serialize(previous));
 
+        var details = info == null ? "" : $"Выбранный файл: {file!.Name}, {info.Width}x{info.Height}, "
+            + $"длительность {info.DurationSeconds.ToString("0.#", CultureInfo.InvariantCulture)} с.\n";
         var answer = await ChatGptClient.AskInstantAsync(
             $"{MediaPlanParser.PromptHeader}\n\n{PlanFields}{refine}\n\n"
-            + $"Исходный файл: {fileName}, {info.Width}x{info.Height}, "
-            + $"длительность {info.DurationSeconds.ToString("0.#", CultureInfo.InvariantCulture)} с.\n\n"
+            + $"Число файлов в исходном сообщении: {fileCount}.\n{details}\n"
             + $"Просьба пользователя:\n\"\"\"\n{text}\n\"\"\"");
 
-        return MediaPlanParser.ParseAnswer(answer);
+        return MediaPlanParser.ParseAnswer(answer, previous);
     }
 
     private static async Task ReplyAsync(SocketUserMessage message, Embed embed) =>

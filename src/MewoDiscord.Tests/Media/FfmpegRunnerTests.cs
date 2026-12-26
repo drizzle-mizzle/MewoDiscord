@@ -212,7 +212,7 @@ public class FfmpegRunnerTests
     [Fact]
     public void Media_ОтсутствиеОтветаОтличаетсяОтПустогоПлана()
     {
-        var (Plan, Error) = MediaPlanParser.ParseAnswer(" ");
+        var (Plan, Error, _) = MediaPlanParser.ParseAnswer(" ");
         var empty = MediaPlanParser.ParseAnswer("{}");
         var operation = MediaPlanParser.ParseAnswer("""{"crop":{"x":1,"y":2,"w":10,"h":20}}""");
 
@@ -233,10 +233,14 @@ public class FfmpegRunnerTests
     [InlineData("""{"width":"x"}""")]
     [InlineData("""{"format":null}""")]
     [InlineData("""{"audio":false}""")]
+    [InlineData("""{"files":"other"}""")]
+    [InlineData("""{"files":"remaining","audio":false}""")]
+    [InlineData("""{"files":"remaining","format":"gif"}""")]
+    [InlineData("""{"files":"all"}""")]
     [InlineData("""{"unexpected":true}""")]
     public void Media_ОшибкаПланаНеЗапускаетГенерациюИлиСкачивание(string answer)
     {
-        var (plan, error) = MediaPlanParser.ParseAnswer(answer);
+        var (plan, error, _) = MediaPlanParser.ParseAnswer(answer);
 
         Assert.Null(plan);
         Assert.Equal(BotMessages.MediaPlanInvalid(), error);
